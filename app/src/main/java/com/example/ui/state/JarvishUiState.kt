@@ -1,0 +1,105 @@
+package com.example.ui.state
+
+import com.example.LearnedSkill
+import com.example.automation.JarvishMacro
+import com.example.data.local.ConversationEntity
+import com.example.data.local.MessageEntity
+import com.example.data.local.VoiceLanguage
+import com.example.util.DevicePermissionStatus
+
+enum class LiveVoiceState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+}
+
+enum class AttachmentType(val storageKey: String) {
+    PHOTO("photo"),
+    CAMERA("camera"),
+    FILE("file"),
+    CANVAS("canvas"),
+    SCREEN("screen"),
+}
+
+data class PendingAttachment(
+    val type: AttachmentType,
+    val label: String,
+    val uri: String? = null,
+    val previewText: String? = null,
+)
+
+enum class CanvasViewMode {
+    SPLIT,
+    CODE,
+    CANVAS,
+}
+
+enum class ActiveModalSheet {
+    NONE,
+    ATTACHMENTS,
+    LIVE_ATTACHMENTS,
+    DEVICE_CONTROL,
+}
+
+enum class ActiveScreenOverlay {
+    NONE,
+    LIVE_MODE,
+    CODE_CANVAS,
+    SETTINGS,
+}
+
+data class JarvishUiState(
+    val conversations: List<ConversationEntity> = emptyList(),
+    val activeConversationId: Long? = null,
+    val activeMessages: List<MessageEntity> = emptyList(),
+    val searchQuery: String = "",
+    val inputText: String = "",
+    val pendingAttachment: PendingAttachment? = null,
+    val isVoiceListening: Boolean = false,
+    val voiceLanguage: VoiceLanguage = VoiceLanguage.ENGLISH,
+    val activeSheet: ActiveModalSheet = ActiveModalSheet.NONE,
+    val activeOverlay: ActiveScreenOverlay = ActiveScreenOverlay.NONE,
+    val liveVoiceState: LiveVoiceState = LiveVoiceState.IDLE,
+    val liveMicLevel: Float = 0f,
+    val liveMuted: Boolean = false,
+    val liveSpeakerOn: Boolean = true,
+    val liveScreenShareActive: Boolean = false,
+    val liveTranscript: String = "",
+    val canvasContent: String = DEFAULT_CANVAS_TEMPLATE,
+    val canvasViewMode: CanvasViewMode = CanvasViewMode.SPLIT,
+    val permissions: DevicePermissionStatus = DevicePermissionStatus(),
+    val speakingMessageId: Long? = null,
+    val isProcessingReply: Boolean = false,
+    val autoListenLoop: Boolean = true,
+    val voicePitch: Float = 0.88f,
+    val voiceSpeed: Float = 1.0f,
+    val speakInTextMode: Boolean = false,
+    val serverUrl: String = "",
+    val serverToken: String = "",
+    val isTestingServer: Boolean = false,
+    val serverStatusMessage: String? = null,
+    val serverStatusOk: Boolean = false,
+    val learnedSkills: List<LearnedSkill> = emptyList(),
+    val macros: List<JarvishMacro> = emptyList(),
+    val statusBannerMessage: String? = null,
+) {
+    val filteredConversations: List<ConversationEntity>
+        get() = if (searchQuery.isBlank()) {
+            conversations
+        } else {
+            val q = searchQuery.trim().lowercase()
+            conversations.filter { it.title.lowercase().contains(q) }
+        }
+}
+
+const val DEFAULT_CANVAS_TEMPLATE = """// Jarvish Canvas — Kotlin Example
+data class AssistantStatus(
+    val mode: String = "Standby",
+    val language: String = "en-IN",
+    val screenShare: Boolean = false
+)
+
+fun formatGreeting(name: String): String {
+    return "What’s next, ${'$'}name?"
+}"""

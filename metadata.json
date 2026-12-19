@@ -1,0 +1,6 @@
+{
+  "name": "Jarvish",
+  "description": "Ultra-low-latency assistant powered by a native C++ FNV-1a binary core, holographic voice orb, DuckDuckGo/Wikipedia lookup, and device control.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer Cyan Glow Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z"
+        android:strokeWidth="3.5"
+        android:strokeColor="#00B4D8" />
+    <!-- Inner Royal Blue Energy Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,33 A21,21 0 1,1 53.99,33 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#1A73E8" />
+    <!-- Center Core Dot -->
+    <path
+        android:fillColor="#00B4D8"
+        android:pathData="M54,46 A8,8 0 1,1 53.99,46 Z" />
+</vector>

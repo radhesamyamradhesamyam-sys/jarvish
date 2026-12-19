@@ -1,0 +1,981 @@
+package com.example
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.local.VoiceLanguage
+import com.example.ui.ChatViewModel
+import com.example.ui.components.AttachmentBottomSheet
+import com.example.ui.components.DeviceControlBottomSheet
+import com.example.ui.components.JarvishDrawerContent
+import com.example.ui.components.LiveAttachmentBottomSheet
+import com.example.ui.components.JarvishEmptyHomeState
+import com.example.ui.components.JarvishFloatingInputBar
+import com.example.ui.components.JarvishMessageList
+import com.example.ui.components.JarvishTopBar
+import com.example.ui.screens.CodeCanvasOverlay
+import com.example.ui.screens.LiveModeOverlay
+import com.example.ui.screens.SettingsOverlay
+import com.example.ui.state.ActiveModalSheet
+import com.example.ui.state.ActiveScreenOverlay
+import com.example.ui.state.AttachmentType
+import com.example.ui.state.LiveVoiceState
+import com.example.ui.state.PendingAttachment
+import com.example.services.JarvishCoreService
+import com.example.services.JarvishFloatingOverlayService
+import com.example.services.JarvishScreenCaptureService
+import com.example.services.JarvishServiceBridge
+import com.example.ui.theme.JarvishBackground
+import com.example.ui.theme.JarvishTheme
+import com.example.util.SystemPermissionHelper
+import com.example.voice.JarvishSoundClip
+import com.example.voice.JarvishTextToSpeech
+import com.example.voice.JarvishVoiceLoopController
+import com.example.voice.VoiceLoopCallbacks
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val chatViewModel: ChatViewModel by viewModels {
+        val app = application as JarvishApp
+        ChatViewModel.Factory(
+            app.repository,
+            app.hybridBrain,
+            app.settingsManager,
+            app.remoteServerClient,
+            app.learningAndServer,
+            app.appAndBuildHelper,
+            app.macroEngine,
+        )
+    }
+
+    private lateinit var jarvishTts: JarvishTextToSpeech
+    private lateinit var voiceLoopController: JarvishVoiceLoopController
+    private var welcomePlayedOnce = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        jarvishTts = JarvishTextToSpeech(this)
+        voiceLoopController = JarvishVoiceLoopController(
+            context = this,
+            tts = jarvishTts,
+            callbacks = object : VoiceLoopCallbacks {
+                override fun onListeningStarted() {
+                    JarvishServiceBridge.setVoiceActive(true)
+                    JarvishServiceBridge.setVoiceAmplitude(0.35f)
+                    val state = chatViewModel.uiState.value
+                    if (state.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                        chatViewModel.setLiveVoiceState(LiveVoiceState.LISTENING)
+                    } else {
+                        chatViewModel.setVoiceListening(true)
+                    }
+                }
+
+                override fun onRmsLevelChanged(level: Float) {
+                    chatViewModel.updateLiveMicLevel(level)
+                    JarvishServiceBridge.setVoiceAmplitude(level)
+                }
+
+                override fun onPartialTranscript(text: String) {
+                    JarvishServiceBridge.setVoiceAmplitude(0.75f)
+                    val state = chatViewModel.uiState.value
+                    if (state.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                        chatViewModel.onLivePartialTranscript(text)
+                    } else {
+                        chatViewModel.setDictationTranscript(text)
+                    }
+                }
+
+                override fun onFinalTranscript(text: String) {
+                    val state = chatViewModel.uiState.value
+                    val isFloatingOrLive = state.activeOverlay == ActiveScreenOverlay.LIVE_MODE ||
+                        JarvishServiceBridge.isScreenSharing.value ||
+                        JarvishServiceBridge.isOverlayVisible.value
+                    if (isFloatingOrLive) {
+                        // Unified floating / Live voice workflow: capture screen context + run brain + speak short reply
+                        chatViewModel.handleSpokenQuery(
+                            transcript = text,
+                            defaultTitle = getString(R.string.drawer_default_chat_title),
+                        ) { result, msgId ->
+                            chatViewModel.setSpeakingMessageId(msgId)
+                            if (result.playDoneClipOnly) {
+                                voiceLoopController.playDoneClip()
+                            } else {
+                                voiceLoopController.speakReply(
+                                    text = result.replyText,
+                                    localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag,
+                                    utteranceId = "msg_$msgId",
+                                )
+                            }
+                        }
+                    } else {
+                        // Bottom bar single dictation: fill input bar silently
+                        chatViewModel.setVoiceListening(false)
+                        chatViewModel.setDictationTranscript(text)
+                    }
+                }
+
+                override fun onSpeakingStarted(utteranceId: String) {
+                    JarvishServiceBridge.setVoiceActive(true)
+                    JarvishServiceBridge.setVoiceAmplitude(0.55f)
+                    val state = chatViewModel.uiState.value
+                    if (state.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                        chatViewModel.setLiveVoiceState(LiveVoiceState.SPEAKING)
+                    }
+                    if (utteranceId.startsWith("msg_")) {
+                        utteranceId.removePrefix("msg_").toLongOrNull()?.let { id ->
+                            chatViewModel.setSpeakingMessageId(id)
+                        }
+                    }
+                }
+
+                override fun onSpeakingFinished(utteranceId: String) {
+                    JarvishServiceBridge.setVoiceAmplitude(0f)
+                    chatViewModel.setSpeakingMessageId(null)
+                    val state = chatViewModel.uiState.value
+                    if (state.activeOverlay == ActiveScreenOverlay.LIVE_MODE && state.liveMuted) {
+                        chatViewModel.setLiveVoiceState(LiveVoiceState.IDLE)
+                    }
+                }
+
+                override fun onError(errorMessage: String?) {
+                    JarvishServiceBridge.setVoiceActive(false)
+                    chatViewModel.updateLiveMicLevel(0f)
+                    chatViewModel.setVoiceListening(false)
+                    if (!errorMessage.isNullOrBlank()) {
+                        chatViewModel.showMessage(errorMessage)
+                    }
+                }
+
+                override fun onIdle() {
+                    JarvishServiceBridge.setVoiceActive(false)
+                    chatViewModel.updateLiveMicLevel(0f)
+                    chatViewModel.setVoiceListening(false)
+                    chatViewModel.setSpeakingMessageId(null)
+                    if (chatViewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                        chatViewModel.setLiveVoiceState(LiveVoiceState.IDLE)
+                    }
+                }
+            },
+        )
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.White.toArgb(), Color.White.toArgb()),
+            navigationBarStyle = SystemBarStyle.light(Color.White.toArgb(), Color.White.toArgb()),
+        )
+
+        // Play custom Jarvish welcome clip once on app launch
+        if (!welcomePlayedOnce) {
+            welcomePlayedOnce = true
+            jarvishTts.playClip(JarvishSoundClip.WELCOME)
+        }
+
+        handleOverlayIntent(intent)
+
+        setContent {
+            JarvishTheme {
+                JarvishRootScreen(
+                    viewModel = chatViewModel,
+                    jarvishTts = jarvishTts,
+                    voiceLoopController = voiceLoopController,
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOverlayIntent(intent)
+    }
+
+    private fun handleOverlayIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(JarvishFloatingOverlayService.EXTRA_OVERLAY_ACTION) ?: return
+        intent.removeExtra(JarvishFloatingOverlayService.EXTRA_OVERLAY_ACTION)
+        JarvishServiceBridge.requestOverlayAction(action)
+    }
+
+    override fun onDestroy() {
+        // Ensure SpeechRecognizer, MediaPlayer, and TextToSpeech are released cleanly
+        voiceLoopController.destroy()
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun JarvishRootScreen(
+    viewModel: ChatViewModel,
+    jarvishTts: JarvishTextToSpeech,
+    voiceLoopController: JarvishVoiceLoopController,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val defaultChatTitle = stringResource(R.string.drawer_default_chat_title)
+    val photoLabel = stringResource(R.string.attachment_photo_label)
+    val cameraLabel = stringResource(R.string.attachment_camera_label)
+    val fileLabel = stringResource(R.string.attachment_file_label)
+    val canvasLabel = stringResource(R.string.attachment_canvas_label)
+    val screenLabel = stringResource(R.string.attachment_screen_label)
+    val voiceUnavailableMsg = stringResource(R.string.voice_unavailable)
+    val voicePermDeniedMsg = stringResource(R.string.voice_permission_denied)
+    val cameraPermDeniedMsg = stringResource(R.string.camera_permission_denied)
+    val cameraErrorMsg = stringResource(R.string.camera_launch_error)
+    val screenShareOnMsg = stringResource(R.string.screen_share_active_msg)
+    val screenShareDeniedMsg = stringResource(R.string.screen_share_denied_msg)
+    val deepResearchPrefix = stringResource(R.string.deep_research_prefix)
+    val historyClearedMsg = stringResource(R.string.settings_history_cleared)
+    val overlayPromptMsg = stringResource(R.string.overlay_permission_prompt)
+    val overlayEnableAction = stringResource(R.string.overlay_action_enable)
+    val testVoiceEn = stringResource(R.string.settings_test_voice_en)
+    val testVoiceHi = stringResource(R.string.settings_test_voice_hi)
+
+    val isScreenSharingActive by JarvishServiceBridge.isScreenSharing.collectAsStateWithLifecycle()
+
+    // Keep voice controller language, tuning, auto-listen loop, speaker state, and service bridge synced with UI
+    LaunchedEffect(uiState.voiceLanguage) {
+        voiceLoopController.setLanguageTag(uiState.voiceLanguage.localeTag)
+    }
+    LaunchedEffect(uiState.voicePitch, uiState.voiceSpeed) {
+        jarvishTts.setVoiceTuning(uiState.voicePitch, uiState.voiceSpeed)
+    }
+    LaunchedEffect(uiState.autoListenLoop) {
+        voiceLoopController.setAutoListenLoopEnabled(uiState.autoListenLoop)
+    }
+    LaunchedEffect(uiState.liveSpeakerOn) {
+        jarvishTts.setSpeakerEnabled(uiState.liveSpeakerOn)
+    }
+    LaunchedEffect(uiState.liveMuted) {
+        JarvishServiceBridge.setMicMuted(uiState.liveMuted)
+    }
+    LaunchedEffect(isScreenSharingActive) {
+        viewModel.setLiveScreenShare(isScreenSharingActive)
+    }
+
+    // Receive Mute, Stop Screen Share, and Ask Jarvish actions from Floating Orb or Notification
+    DisposableEffect(Unit) {
+        JarvishServiceBridge.onMuteToggleRequested = { muted ->
+            if (viewModel.uiState.value.liveMuted != muted) {
+                viewModel.toggleLiveMute()
+            }
+            voiceLoopController.setMuted(muted)
+        }
+        JarvishServiceBridge.onStopScreenShareRequested = {
+            viewModel.setLiveScreenShare(false)
+        }
+        JarvishServiceBridge.onStopCoreRequested = {
+            voiceLoopController.stopLoop()
+            viewModel.setLiveScreenShare(false)
+            if (viewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                viewModel.closeOverlay()
+            }
+        }
+        JarvishServiceBridge.onVoiceAskRequested = {
+            val status = SystemPermissionHelper.checkAll(context)
+            if (status.microphoneGranted && voiceLoopController.isRecognitionAvailable()) {
+                voiceLoopController.setMuted(false)
+                voiceLoopController.bargeInAndListen()
+            }
+        }
+        onDispose {
+            JarvishServiceBridge.onMuteToggleRequested = null
+            JarvishServiceBridge.onStopScreenShareRequested = null
+            JarvishServiceBridge.onStopCoreRequested = null
+            JarvishServiceBridge.onVoiceAskRequested = null
+        }
+    }
+
+    // Pre-load and refresh permission statuses asynchronously on Dispatchers.IO so opening Settings has zero jank
+    LaunchedEffect(Unit) {
+        viewModel.refreshPermissionsAsync(context)
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPermissionsAsync(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(uiState.statusBannerMessage) {
+        uiState.statusBannerMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            viewModel.consumeMessage()
+        }
+    }
+
+    // Zero-permission Photo Picker
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            val name = SystemPermissionHelper.resolveDisplayName(context, uri, photoLabel)
+            viewModel.attachItem(
+                PendingAttachment(
+                    type = AttachmentType.PHOTO,
+                    label = name,
+                    uri = uri.toString(),
+                ),
+            )
+        }
+    }
+
+    // Real Camera capture launcher
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val uri = pendingCameraUri
+        if (saved && uri != null) {
+            viewModel.attachItem(
+                PendingAttachment(
+                    type = AttachmentType.CAMERA,
+                    label = cameraLabel,
+                    uri = uri.toString(),
+                ),
+            )
+        }
+        pendingCameraUri = null
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.updatePermissions(SystemPermissionHelper.checkAll(context))
+        if (granted) {
+            runCatching {
+                val uri = SystemPermissionHelper.createCameraCaptureUri(context)
+                pendingCameraUri = uri
+                cameraCaptureLauncher.launch(uri)
+            }.onFailure {
+                viewModel.showMessage(cameraErrorMsg)
+            }
+        } else {
+            viewModel.showMessage(cameraPermDeniedMsg)
+        }
+    }
+
+    // SAF File picker (zero broad storage permission)
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val name = SystemPermissionHelper.resolveDisplayName(context, uri, fileLabel)
+            viewModel.attachItem(
+                PendingAttachment(
+                    type = AttachmentType.FILE,
+                    label = name,
+                    uri = uri.toString(),
+                ),
+            )
+        }
+    }
+
+    // Android 13+ notification permission launcher for persistent FGS notification
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    // Official MediaProjection Screen Share consent dialog -> Foreground Service + Floating Orb
+    val screenShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val resultData = result.data
+        if (result.resultCode == Activity.RESULT_OK && resultData != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            // Start compliant MediaProjection + Microphone Foreground Service
+            JarvishScreenCaptureService.start(context, result.resultCode, resultData)
+            JarvishCoreService.start(context)
+            viewModel.setLiveScreenShare(true)
+
+            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE) {
+                viewModel.attachItem(
+                    PendingAttachment(
+                        type = AttachmentType.SCREEN,
+                        label = screenLabel,
+                    ),
+                )
+            }
+
+            // Start draggable glowing cyan floating orb over external apps
+            val overlayStarted = JarvishFloatingOverlayService.start(context)
+            if (!overlayStarted) {
+                scope.launch {
+                    val action = snackbarHostState.showSnackbar(
+                        message = overlayPromptMsg,
+                        actionLabel = overlayEnableAction,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (action == SnackbarResult.ActionPerformed) {
+                        SystemPermissionHelper.openOverlaySettings(context)
+                    }
+                }
+            } else {
+                viewModel.showMessage(screenShareOnMsg)
+            }
+        } else {
+            viewModel.setLiveScreenShare(false)
+            viewModel.showMessage(screenShareDeniedMsg)
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.updatePermissions(SystemPermissionHelper.checkAll(context))
+        if (granted) {
+            pendingMicAction?.invoke()
+        } else {
+            viewModel.showMessage(voicePermDeniedMsg)
+        }
+        pendingMicAction = null
+    }
+
+    fun launchCameraFlow() {
+        val status = SystemPermissionHelper.checkAll(context)
+        if (status.cameraGranted) {
+            runCatching {
+                val uri = SystemPermissionHelper.createCameraCaptureUri(context)
+                pendingCameraUri = uri
+                cameraCaptureLauncher.launch(uri)
+            }.onFailure {
+                viewModel.showMessage(cameraErrorMsg)
+            }
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun launchScreenShareFlow() {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        runCatching {
+            screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+        }.onFailure {
+            viewModel.showMessage(screenShareDeniedMsg)
+        }
+    }
+
+    val pendingOverlayAction by JarvishServiceBridge.pendingOverlayAction.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingOverlayAction) {
+        val action = pendingOverlayAction ?: return@LaunchedEffect
+        JarvishServiceBridge.consumeOverlayAction()
+        when (action) {
+            JarvishFloatingOverlayService.OVERLAY_ACTION_CAMERA -> launchCameraFlow()
+            JarvishFloatingOverlayService.OVERLAY_ACTION_PHOTOS -> {
+                photoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+            }
+            JarvishFloatingOverlayService.OVERLAY_ACTION_SCREEN_SHARE -> launchScreenShareFlow()
+        }
+    }
+
+    fun toggleBottomBarVoiceInput() {
+        if (uiState.isVoiceListening) {
+            voiceLoopController.stopSingleDictation()
+            viewModel.setVoiceListening(false)
+            return
+        }
+        val status = SystemPermissionHelper.checkAll(context)
+        val start = {
+            if (voiceLoopController.isRecognitionAvailable()) {
+                viewModel.setVoiceListening(true)
+                voiceLoopController.startSingleDictation(uiState.voiceLanguage.localeTag)
+            } else {
+                viewModel.showMessage(voiceUnavailableMsg)
+            }
+        }
+        if (status.microphoneGranted) {
+            start()
+        } else {
+            pendingMicAction = start
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun launchLiveMode() {
+        voiceLoopController.stopSingleDictation()
+        viewModel.setVoiceListening(false)
+        viewModel.openOverlay(ActiveScreenOverlay.LIVE_MODE)
+
+        val status = SystemPermissionHelper.checkAll(context)
+        val startLoop = {
+            JarvishCoreService.start(context)
+            voiceLoopController.setMuted(false)
+            voiceLoopController.startLiveSession(
+                languageTag = uiState.voiceLanguage.localeTag,
+                playWelcomeClip = true,
+            )
+        }
+        if (status.microphoneGranted) {
+            startLoop()
+        } else {
+            pendingMicAction = startLoop
+            // Still play welcome audio clip immediately while prompting for mic permission
+            jarvishTts.playClip(JarvishSoundClip.WELCOME)
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = uiState.activeOverlay == ActiveScreenOverlay.NONE,
+        drawerContent = {
+            JarvishDrawerContent(
+                conversations = uiState.filteredConversations,
+                activeConversationId = uiState.activeConversationId,
+                searchQuery = uiState.searchQuery,
+                onSearchQueryChanged = viewModel::onSearchQueryChanged,
+                onNewChatClick = {
+                    voiceLoopController.stopSpeakingOnly()
+                    viewModel.startNewChat()
+                    scope.launch {
+                        drawerState.animateTo(
+                            targetValue = DrawerValue.Closed,
+                            anim = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        )
+                    }
+                },
+                onConversationClick = { id ->
+                    voiceLoopController.stopSpeakingOnly()
+                    viewModel.selectConversation(id)
+                    scope.launch {
+                        drawerState.animateTo(
+                            targetValue = DrawerValue.Closed,
+                            anim = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        )
+                    }
+                },
+                onDeleteConversation = viewModel::deleteConversation,
+                onSettingsClick = {
+                    viewModel.refreshPermissionsAsync(context)
+                    scope.launch {
+                        drawerState.animateTo(
+                            targetValue = DrawerValue.Closed,
+                            anim = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                        )
+                        viewModel.openOverlay(ActiveScreenOverlay.SETTINGS)
+                    }
+                },
+            )
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(JarvishBackground),
+        ) {
+            Scaffold(
+                containerColor = JarvishBackground,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                topBar = {
+                    JarvishTopBar(
+                        onMenuClick = {
+                            scope.launch {
+                                drawerState.animateTo(
+                                    targetValue = DrawerValue.Open,
+                                    anim = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                                )
+                            }
+                        },
+                        onNewChatClick = {
+                            voiceLoopController.stopSpeakingOnly()
+                            viewModel.startNewChat()
+                        },
+                    )
+                },
+                bottomBar = {
+                    JarvishFloatingInputBar(
+                        inputText = uiState.inputText,
+                        pendingAttachment = uiState.pendingAttachment,
+                        isListening = uiState.isVoiceListening,
+                        onInputChanged = viewModel::onInputChanged,
+                        onAttachmentClick = { viewModel.openSheet(ActiveModalSheet.ATTACHMENTS) },
+                        onRemoveAttachment = viewModel::clearPendingAttachment,
+                        onMicClick = { toggleBottomBarVoiceInput() },
+                        onLiveModeClick = { launchLiveMode() },
+                        onSendClick = {
+                            // Silent text mode by default; auto-speaks only when enabled in Settings
+                            viewModel.sendTextMessage(
+                                defaultTitle = defaultChatTitle,
+                                onAutoSpeakReply = { result, msgId ->
+                                    jarvishTts.setSpeakerEnabled(true)
+                                    viewModel.setSpeakingMessageId(msgId)
+                                    voiceLoopController.speakReply(
+                                        text = result.replyText,
+                                        localeTag = uiState.voiceLanguage.localeTag,
+                                        utteranceId = "msg_$msgId",
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .background(JarvishBackground),
+                ) {
+                    if (uiState.activeMessages.isEmpty()) {
+                        JarvishEmptyHomeState(
+                            onCoreClick = { launchLiveMode() },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        JarvishMessageList(
+                            messages = uiState.activeMessages,
+                            speakingMessageId = uiState.speakingMessageId,
+                            isProcessingReply = uiState.isProcessingReply,
+                            onReadAloudClick = { message ->
+                                if (uiState.speakingMessageId == message.id) {
+                                    voiceLoopController.stopSpeakingOnly()
+                                    viewModel.setSpeakingMessageId(null)
+                                } else {
+                                    jarvishTts.setSpeakerEnabled(true)
+                                    viewModel.setSpeakingMessageId(message.id)
+                                    voiceLoopController.speakReply(
+                                        text = message.content,
+                                        localeTag = uiState.voiceLanguage.localeTag,
+                                        utteranceId = "msg_${message.id}",
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+            }
+
+            // Attachment Bottom Sheet (+ Button)
+            if (uiState.activeSheet == ActiveModalSheet.ATTACHMENTS) {
+                AttachmentBottomSheet(
+                    onDismiss = viewModel::closeSheet,
+                    onPhotosClick = {
+                        viewModel.closeSheet()
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                    onCameraClick = {
+                        viewModel.closeSheet()
+                        launchCameraFlow()
+                    },
+                    onScreenShareClick = {
+                        viewModel.closeSheet()
+                        launchScreenShareFlow()
+                    },
+                    onFilesClick = {
+                        viewModel.closeSheet()
+                        filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onCodeCanvasClick = {
+                        viewModel.openOverlay(ActiveScreenOverlay.CODE_CANVAS)
+                    },
+                    onDeepResearchClick = {
+                        viewModel.closeSheet()
+                        val existing = uiState.inputText.trim()
+                        if (existing.isNotEmpty()) {
+                            viewModel.onInputChanged("$deepResearchPrefix$existing")
+                            viewModel.sendTextMessage(defaultTitle = defaultChatTitle)
+                        } else {
+                            viewModel.onInputChanged(deepResearchPrefix)
+                        }
+                    },
+                    onDeviceControlClick = {
+                        viewModel.refreshPermissionsAsync(context) {
+                            viewModel.openSheet(ActiveModalSheet.DEVICE_CONTROL)
+                        }
+                    },
+                )
+            }
+
+            // Screen 4: Compact Live Mode `+` Bottom Sheet (Camera, Screen share, Photos)
+            if (uiState.activeSheet == ActiveModalSheet.LIVE_ATTACHMENTS) {
+                LiveAttachmentBottomSheet(
+                    onDismiss = viewModel::closeSheet,
+                    onCameraClick = {
+                        viewModel.closeSheet()
+                        launchCameraFlow()
+                    },
+                    onScreenShareClick = {
+                        viewModel.closeSheet()
+                        launchScreenShareFlow()
+                    },
+                    onPhotosClick = {
+                        viewModel.closeSheet()
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                        )
+                    },
+                )
+            }
+
+            // Device Control Sheet (Accessibility & Overlay quick toggles)
+            if (uiState.activeSheet == ActiveModalSheet.DEVICE_CONTROL) {
+                DeviceControlBottomSheet(
+                    permissions = uiState.permissions,
+                    onDismiss = viewModel::closeSheet,
+                    onOpenAccessibilitySettings = {
+                        SystemPermissionHelper.openAccessibilitySettings(context)
+                    },
+                    onOpenOverlaySettings = {
+                        SystemPermissionHelper.openOverlaySettings(context)
+                    },
+                )
+            }
+
+            // Live Holographic Voice Mode Overlay (Continuous popup-free Speech-to-Speech loop)
+            val overlayFade = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+            val overlaySlide = tween<IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
+            AnimatedVisibility(
+                visible = uiState.activeOverlay == ActiveScreenOverlay.LIVE_MODE,
+                enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
+                exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
+            ) {
+                LiveModeOverlay(
+                    voiceState = uiState.liveVoiceState,
+                    micLevel = uiState.liveMicLevel,
+                    muted = uiState.liveMuted,
+                    speakerOn = uiState.liveSpeakerOn,
+                    screenShareActive = uiState.liveScreenShareActive,
+                    transcript = uiState.liveTranscript,
+                    voiceLanguage = uiState.voiceLanguage,
+                    onMenuClick = {
+                        scope.launch {
+                            drawerState.animateTo(
+                                targetValue = DrawerValue.Open,
+                                anim = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                            )
+                        }
+                    },
+                    onOpenLiveSheet = {
+                        viewModel.openSheet(ActiveModalSheet.LIVE_ATTACHMENTS)
+                    },
+                    onOpenSettings = {
+                        viewModel.refreshPermissionsAsync(context)
+                        viewModel.openOverlay(ActiveScreenOverlay.SETTINGS)
+                    },
+                    onOpenDeviceControl = {
+                        viewModel.refreshPermissionsAsync(context) {
+                            viewModel.openSheet(ActiveModalSheet.DEVICE_CONTROL)
+                        }
+                    },
+                    onToggleLanguage = {
+                        val nextLang = if (uiState.voiceLanguage == VoiceLanguage.HINDI) {
+                            VoiceLanguage.ENGLISH
+                        } else {
+                            VoiceLanguage.HINDI
+                        }
+                        viewModel.setVoiceLanguage(nextLang)
+                    },
+                    onQuickPromptSend = { promptText ->
+                        viewModel.handleSpokenQuery(
+                            transcript = promptText,
+                            defaultTitle = defaultChatTitle,
+                        ) { result, msgId ->
+                            viewModel.setSpeakingMessageId(msgId)
+                            voiceLoopController.speakReply(
+                                text = result.replyText,
+                                localeTag = uiState.voiceLanguage.localeTag,
+                                utteranceId = "msg_$msgId",
+                            )
+                        }
+                    },
+                    onCoreTap = {
+                        // Instant barge-in: tapping the star core stops TTS and listens immediately
+                        val status = SystemPermissionHelper.checkAll(context)
+                        if (status.microphoneGranted) {
+                            voiceLoopController.bargeInAndListen()
+                        } else {
+                            jarvishTts.stop()
+                            pendingMicAction = { voiceLoopController.bargeInAndListen() }
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onToggleMute = {
+                        val willMute = !uiState.liveMuted
+                        viewModel.toggleLiveMute()
+                        voiceLoopController.setMuted(willMute)
+                    },
+                    onToggleScreenShare = {
+                        if (uiState.liveScreenShareActive) {
+                            JarvishScreenCaptureService.stop(context)
+                            JarvishFloatingOverlayService.stop(context)
+                            viewModel.setLiveScreenShare(false)
+                        } else {
+                            launchScreenShareFlow()
+                        }
+                    },
+                    onToggleSpeaker = viewModel::toggleLiveSpeaker,
+                    onEndCall = {
+                        voiceLoopController.stopLoop()
+                        if (uiState.liveScreenShareActive) {
+                            JarvishScreenCaptureService.stop(context)
+                            JarvishFloatingOverlayService.stop(context)
+                        }
+                        JarvishCoreService.stop(context)
+                        viewModel.setLiveScreenShare(false)
+                        viewModel.closeOverlay()
+                    },
+                )
+            }
+
+            // Code & Canvas Side-by-Side Viewer Overlay
+            AnimatedVisibility(
+                visible = uiState.activeOverlay == ActiveScreenOverlay.CODE_CANVAS,
+                enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
+                exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
+            ) {
+                CodeCanvasOverlay(
+                    content = uiState.canvasContent,
+                    viewMode = uiState.canvasViewMode,
+                    onContentChanged = viewModel::updateCanvasContent,
+                    onViewModeChanged = viewModel::setCanvasViewMode,
+                    onSendToChat = { viewModel.sendCanvasToChat(canvasLabel) },
+                    onCopied = { msg -> viewModel.showMessage(msg) },
+                    onClose = viewModel::closeOverlay,
+                )
+            }
+
+            // Settings Overlay (Hindi/English Voice Language, Tuning & Permissions)
+            AnimatedVisibility(
+                visible = uiState.activeOverlay == ActiveScreenOverlay.SETTINGS,
+                enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
+                exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
+            ) {
+                SettingsOverlay(
+                    voiceLanguage = uiState.voiceLanguage,
+                    autoListenLoop = uiState.autoListenLoop,
+                    voicePitch = uiState.voicePitch,
+                    voiceSpeed = uiState.voiceSpeed,
+                    speakInTextMode = uiState.speakInTextMode,
+                    permissions = uiState.permissions,
+                    conversationCount = uiState.conversations.size,
+                    serverUrl = uiState.serverUrl,
+                    serverToken = uiState.serverToken,
+                    isTestingServer = uiState.isTestingServer,
+                    serverStatusMessage = uiState.serverStatusMessage,
+                    serverStatusOk = uiState.serverStatusOk,
+                    learnedSkills = uiState.learnedSkills,
+                    macros = uiState.macros,
+                    onSelectVoiceLanguage = viewModel::setVoiceLanguage,
+                    onToggleAutoListen = viewModel::setAutoListenLoop,
+                    onPitchChange = viewModel::setVoicePitch,
+                    onSpeedChange = viewModel::setVoiceSpeed,
+                    onToggleSpeakInTextMode = viewModel::setSpeakInTextMode,
+                    onResetVoiceTuning = viewModel::resetVoiceTuningDefaults,
+                    onTestVoice = {
+                        jarvishTts.setSpeakerEnabled(true)
+                        jarvishTts.setVoiceTuning(uiState.voicePitch, uiState.voiceSpeed)
+                        val sample = if (uiState.voiceLanguage == VoiceLanguage.HINDI) {
+                            testVoiceHi
+                        } else {
+                            testVoiceEn
+                        }
+                        jarvishTts.speak(
+                            text = sample,
+                            preferredLocaleTag = uiState.voiceLanguage.localeTag,
+                            utteranceId = "settings_test_voice",
+                        )
+                    },
+                    onServerUrlChange = viewModel::setServerUrl,
+                    onServerTokenChange = viewModel::setServerToken,
+                    onTestServerConnection = viewModel::testServerConnection,
+                    onAddLearnedSkill = viewModel::addLearnedSkill,
+                    onDeleteLearnedSkill = viewModel::deleteLearnedSkill,
+                    onClearAllLearnedSkills = viewModel::clearAllLearnedSkills,
+                    onAddStartWorkPreset = viewModel::addStartWorkMacroPreset,
+                    onAddGamingPreset = viewModel::addGamingSetupMacroPreset,
+                    onRunMacro = viewModel::runMacro,
+                    onDeleteMacro = viewModel::deleteMacro,
+                    onCreateStarterCode = viewModel::createWorkspaceStarterCode,
+                    onRequestMicrophone = {
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    onRequestCamera = {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    },
+                    onOpenAccessibilitySettings = {
+                        SystemPermissionHelper.openAccessibilitySettings(context)
+                    },
+                    onOpenOverlaySettings = {
+                        SystemPermissionHelper.openOverlaySettings(context)
+                    },
+                    onOpenBatterySettings = {
+                        SystemPermissionHelper.openBatteryOptimizationSettings(context)
+                    },
+                    onClearHistory = {
+                        voiceLoopController.stopSpeakingOnly()
+                        viewModel.clearAllConversations()
+                        viewModel.showMessage(historyClearedMsg)
+                    },
+                    onClose = viewModel::closeOverlay,
+                )
+            }
+        }
+    }
+}

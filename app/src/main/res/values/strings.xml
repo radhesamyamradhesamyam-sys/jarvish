@@ -1,0 +1,210 @@
+<resources>
+    <string name="app_name">Jarvish</string>
+    <string name="greeting_whats_next">What’s next, Sir?</string>
+    <string name="greeting_subtitle">Ji Sir, Jarvish online hai.</string>
+    <string name="input_placeholder">Ask Jarvish...</string>
+
+    <!-- Navigation & Top Bar -->
+    <string name="cd_open_menu">Open navigation drawer</string>
+    <string name="cd_new_chat">Start new chat</string>
+    <string name="cd_jarvish_core">Jarvish holographic core</string>
+    <string name="drawer_search_placeholder">Search conversations</string>
+    <string name="drawer_new_chat">New Chat</string>
+    <string name="drawer_recent_label">Recent</string>
+    <string name="drawer_no_chats">No saved conversations yet</string>
+    <string name="drawer_no_matches">No matching conversations</string>
+    <string name="drawer_settings">Settings</string>
+    <string name="drawer_delete_chat">Delete conversation</string>
+    <string name="drawer_default_chat_title">New conversation</string>
+
+    <!-- Input Bar -->
+    <string name="cd_open_attachments">Open attachments</string>
+    <string name="cd_voice_input">Voice input</string>
+    <string name="cd_stop_voice">Stop listening</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_live_mode">Launch Jarvish Live voice mode</string>
+    <string name="cd_remove_attachment">Remove attachment</string>
+    <string name="voice_listening_hint">Listening…</string>
+    <string name="voice_unavailable">Speech recognition is not available on this device.</string>
+    <string name="voice_permission_denied">Microphone permission is required for voice input.</string>
+    <string name="camera_permission_denied">Camera permission is required to capture a photo.</string>
+    <string name="camera_launch_error">Unable to open camera on this device.</string>
+
+    <!-- Attachment Sheet -->
+    <string name="sheet_title">Add to conversation</string>
+    <string name="tool_photos">Photos</string>
+    <string name="tool_camera">Camera</string>
+    <string name="tool_screen_share">Screen Share</string>
+    <string name="tool_files">Files</string>
+    <string name="action_code_canvas">Code &amp; Canvas</string>
+    <string name="action_code_canvas_desc">Code, write, or document workspace</string>
+    <string name="action_deep_research">Deep Research</string>
+    <string name="action_deep_research_desc">Get detailed web search summaries</string>
+    <string name="action_device_control">Device Control</string>
+    <string name="action_device_control_desc">Accessibility &amp; Overlay permissions</string>
+    <string name="screen_share_active_msg">Screen share active</string>
+    <string name="screen_share_denied_msg">Screen share permission canceled</string>
+    <string name="deep_research_prefix">Deep research: </string>
+
+    <!-- Device Control & Permissions -->
+    <string name="perm_accessibility_title">Accessibility Service</string>
+    <string name="perm_accessibility_desc">Allows hands-free navigation shortcuts when enabled</string>
+    <string name="perm_overlay_title">Display Over Other Apps</string>
+    <string name="perm_overlay_desc">Lets the holographic ring float over active apps</string>
+    <string name="perm_microphone_title">Microphone Access</string>
+    <string name="perm_microphone_desc">Used for dictation and Jarvish Live voice mode</string>
+    <string name="perm_camera_title">Camera Access</string>
+    <string name="perm_camera_desc">Used to capture photos directly into a chat</string>
+    <string name="status_granted">Enabled</string>
+    <string name="status_not_granted">Off</string>
+    <string name="action_open_settings">Manage</string>
+    <string name="action_grant">Allow</string>
+    <string name="action_close">Close</string>
+    <string name="action_back">Back</string>
+    <string name="action_done">Done</string>
+
+    <!-- Live Voice Mode -->
+    <string name="live_title">Jarvish Live</string>
+    <string name="live_ask_away">Ask away, Sir!</string>
+    <string name="live_state_idle">Ask away, Sir!</string>
+    <string name="live_state_listening">Listening…</string>
+    <string name="live_state_thinking">Thinking…</string>
+    <string name="live_state_speaking">Speaking…</string>
+    <string name="live_state_hint_idle">Tap the core or speak to begin</string>
+    <string name="live_state_hint_listening">Receiving audio input</string>
+    <string name="live_state_hint_thinking">Processing request</string>
+    <string name="live_state_hint_speaking">Output active</string>
+    <string name="live_screen_share_on">Screen sharing</string>
+    <string name="live_muted_badge">Mic muted</string>
+    <string name="live_menu_settings">Settings</string>
+    <string name="live_menu_device_control">Device Control</string>
+    <string name="live_menu_toggle_language">Switch Language</string>
+    <string name="cd_live_captions">Toggle live captions</string>
+    <string name="cd_live_more">More options</string>
+    <string name="cd_live_add">Open Live tools</string>
+    <string name="cd_live_mute">Toggle microphone mute</string>
+    <string name="cd_live_screen_share">Toggle screen share</string>
+    <string name="cd_live_speaker">Toggle speaker output</string>
+    <string name="cd_live_end">Close Live Mode</string>
+
+    <!-- Code & Canvas -->
+    <string name="canvas_title">Code &amp; Canvas</string>
+    <string name="canvas_tab_code">Code</string>
+    <string name="canvas_tab_preview">Canvas</string>
+    <string name="canvas_tab_split">Split</string>
+    <string name="canvas_copy">Copy</string>
+    <string name="canvas_copied">Copied to clipboard</string>
+    <string name="canvas_insert_chat">Send to Chat</string>
+    <string name="canvas_empty_title">Workspace Ready</string>
+    <string name="canvas_editor_placeholder">Write code, notes, or structured outlines here…</string>
+    <string name="canvas_word_count">%1$d words · %2$d lines</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_voice_section">Voice &amp; Language</string>
+    <string name="settings_language_english">English</string>
+    <string name="settings_language_english_sub">en-IN · Default</string>
+    <string name="settings_language_hindi">हिन्दी (Hindi)</string>
+    <string name="settings_language_hindi_sub">hi-IN · Voice recognition</string>
+    <string name="settings_permissions_section">Permissions</string>
+    <string name="settings_storage_section">Local Storage</string>
+    <string name="settings_clear_history">Clear all conversations</string>
+    <string name="settings_clear_history_desc">Removes all locally saved chats from this device</string>
+    <string name="settings_clear_confirm_title">Clear conversation history?</string>
+    <string name="settings_clear_confirm_body">All saved chats on this device will be permanently removed.</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_clear_action">Clear</string>
+    <string name="settings_history_cleared">Conversation history cleared</string>
+    <string name="chat_saved_local_note">Saved locally</string>
+    <string name="ai_voice_tag">Voice reply</string>
+    <string name="cd_read_aloud">Read reply aloud</string>
+    <string name="cd_stop_reading">Stop reading reply</string>
+    <string name="live_barge_in_hint">Tap the core anytime to interrupt and speak</string>
+    <string name="attachment_photo_label">Photo</string>
+    <string name="attachment_camera_label">Camera capture</string>
+    <string name="attachment_file_label">File</string>
+    <string name="attachment_canvas_label">Canvas snippet</string>
+    <string name="attachment_screen_label">Screen share active</string>
+
+    <!-- Step 3: Screen Share, Floating Orb, Accessibility -->
+    <string name="accessibility_service_label">Jarvish Device Control</string>
+    <string name="accessibility_service_description">Allows Jarvish to read visible screen text and perform taps, text entry, scrolling, and multi-touch gestures when commanded.</string>
+    <string name="notif_channel_screen_share">Jarvish Screen Sharing</string>
+    <string name="notif_screen_share_title">Jarvish is viewing your screen</string>
+    <string name="notif_screen_share_text">Tap Stop Sharing anytime to end capture.</string>
+    <string name="notif_action_stop_sharing">Stop Sharing</string>
+    <string name="notif_channel_core">Jarvish Background Service</string>
+    <string name="notif_core_title">Jarvish Active</string>
+    <string name="notif_core_text">Voice loop &amp; floating controls ready</string>
+    <string name="notif_action_stop">Stop</string>
+    <string name="overlay_permission_prompt">Enable Display Over Other Apps to show the floating Jarvish orb.</string>
+    <string name="overlay_action_enable">Enable</string>
+    <string name="floating_orb_ask">Ask Jarvish</string>
+    <string name="floating_orb_mute">Mute</string>
+    <string name="floating_orb_unmute">Unmute</string>
+    <string name="floating_orb_stop_share">Stop Share</string>
+    <string name="floating_orb_open_app">Open App</string>
+    <string name="floating_orb_close">Close</string>
+    <string name="floating_orb_add">Attachments</string>
+    <string name="floating_orb_screen_share">Screen Share</string>
+    <string name="floating_orb_camera">Camera</string>
+    <string name="floating_orb_photos">Photos</string>
+    <string name="floating_orb_collapse">Collapse floating bar</string>
+    <string name="settings_system_permissions_title">System Permissions</string>
+    <string name="settings_permissions_progress">%1$d of %2$d active</string>
+    <string name="settings_permissions_all_ready">All ready</string>
+    <string name="status_active">Active</string>
+    <string name="status_enable">Enable</string>
+    <string name="perm_orb_title">Floating Orb</string>
+    <string name="perm_orb_desc">SYSTEM_ALERT_WINDOW · Draggable orb over apps</string>
+    <string name="perm_screen_control_title">Screen Control &amp; Auto-Touch</string>
+    <string name="perm_screen_control_desc">JarvishAccessibilityService · Read, tap, type &amp; scroll</string>
+    <string name="perm_mic_checklist_desc">RECORD_AUDIO · Hands-free voice loop</string>
+    <string name="perm_battery_title">Unrestricted Battery</string>
+    <string name="perm_battery_desc">Keeps Jarvish active in the background without sleeping</string>
+
+    <!-- Voice Tuning & Behavior (UshaSettingsManager) -->
+    <string name="settings_tuning_section">Voice Tuning &amp; Behavior</string>
+    <string name="settings_auto_listen_title">Hands-Free Voice Loop</string>
+    <string name="settings_auto_listen_desc">Auto-restart mic 300ms after Jarvish replies</string>
+    <string name="settings_speak_text_title">Auto-Speak in Text Chat</string>
+    <string name="settings_speak_text_desc">Read replies aloud when typing messages</string>
+    <string name="settings_pitch_label">Voice Pitch</string>
+    <string name="settings_speed_label">Voice Speed</string>
+    <string name="settings_test_voice">Test Voice</string>
+    <string name="settings_reset_voice">Reset</string>
+    <string name="settings_test_voice_en">Yes Sir, Jarvish is online and ready to assist you.</string>
+    <string name="settings_test_voice_hi">जी सर, Jarvish ऑनलाइन है। आपकी सेटिंग के अनुसार मेरी आवाज़ तैयार है।</string>
+
+    <!-- Companion Server (Optional Python Server) -->
+    <string name="settings_server_section">Companion Server</string>
+    <string name="settings_server_desc">Connect your own Python server for video editing, diagnostics, and n8n workflows</string>
+    <string name="settings_server_url_label">Server URL</string>
+    <string name="settings_server_url_hint">https://your-server.example.com</string>
+    <string name="settings_server_token_label">Access Token (optional)</string>
+    <string name="settings_server_test">Test Connection</string>
+    <string name="settings_server_testing">Testing…</string>
+    <string name="settings_server_hint_http">Use HTTPS for remote servers. Local loopback HTTP is enabled for dev.</string>
+
+    <!-- Self-Learning Skills (UshaLearningAndServer) -->
+    <string name="settings_skills_section">Learned Skills</string>
+    <string name="settings_skills_desc">Say \"seekho gaming mode to open bgmi\" or add a custom shortcut below.</string>
+    <string name="settings_skills_trigger_label">Voice Trigger</string>
+    <string name="settings_skills_trigger_hint">gaming mode</string>
+    <string name="settings_skills_action_label">Command to Run</string>
+    <string name="settings_skills_action_hint">open bgmi</string>
+    <string name="settings_skills_add">Save Skill</string>
+    <string name="settings_skills_clear_all">Clear All</string>
+    <string name="settings_skills_empty">No learned skills yet. Teach Jarvish by voice or add one above.</string>
+    <string name="settings_skills_delete_cd">Delete learned skill</string>
+
+    <!-- Smart Workflow Macros & Build Workspace -->
+    <string name="settings_macros_section">Smart Macros &amp; Workspace</string>
+    <string name="settings_macros_desc">Chain multiple actions under one voice trigger or generate ready-to-build starter code.</string>
+    <string name="settings_macros_preset_work">+ Start Work</string>
+    <string name="settings_macros_preset_gaming">+ Gaming Setup</string>
+    <string name="settings_workspace_create_btn">Create Starter Code</string>
+    <string name="settings_macros_empty">No saved macros yet. Add a preset above to automate chained steps.</string>
+    <string name="settings_macros_run_cd">Run macro</string>
+    <string name="settings_macros_delete_cd">Delete macro</string>
+</resources>
