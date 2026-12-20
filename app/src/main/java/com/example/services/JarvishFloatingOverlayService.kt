@@ -368,6 +368,17 @@ class JarvishFloatingOverlayService : Service() {
             },
         )
 
+        sheet.addView(
+            createPopupItem(
+                label = getString(R.string.floating_orb_touch_mapper),
+                iconRes = R.drawable.ic_orb_touch_mapper,
+            ) {
+                hidePlusPopup()
+                collapseToMinimizedCircle()
+                JarvishMultiTouchMapper.getInstance(this).showMapper()
+            },
+        )
+
         return sheet
     }
 
@@ -475,13 +486,15 @@ class JarvishFloatingOverlayService : Service() {
             JarvishServiceBridge.setVoiceAmplitude(0f)
             JarvishServiceBridge.setVoiceActive(false)
         } else {
-            // Unmute and kick off real speech loop via MainActivity or compliant JarvishCoreService
+            // Unmute and kick off real speech loop directly over the active external app:
+            // use MainActivity callback only when foregrounded; otherwise run via JarvishCoreService
+            // so Android 12+ background mic capture and JarvishAccessibilityService work seamlessly.
             JarvishServiceBridge.setMicMuted(false)
             JarvishServiceBridge.onMuteToggleRequested?.invoke(false)
             JarvishServiceBridge.setVoiceActive(true)
             JarvishServiceBridge.setVoiceAmplitude(0.32f)
             val callback = JarvishServiceBridge.onVoiceAskRequested
-            if (callback != null) {
+            if (JarvishServiceBridge.isAppInForeground.value && callback != null) {
                 callback.invoke()
             } else {
                 JarvishCoreService.askVoice(this)
@@ -731,6 +744,7 @@ class JarvishFloatingOverlayService : Service() {
 
     override fun onDestroy() {
         serviceScope.cancel()
+        JarvishMultiTouchMapper.getInstance(this).onDestroy()
         minimizedOrb?.stopAnimation()
         centerExpandedOrb?.stopAnimation()
         rootContainer?.let { view ->

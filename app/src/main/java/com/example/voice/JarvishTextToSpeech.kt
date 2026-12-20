@@ -8,9 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import androidx.annotation.RawRes
 import com.example.R
+import com.example.ai.JarvishResponseFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -47,6 +49,7 @@ class JarvishTextToSpeech(
 
     private var listener: JarvishSpeechListener? = null
     private var pendingSpeak: Triple<String, String, String>? = null
+    private var voiceCallMode = false
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -66,14 +69,81 @@ class JarvishTextToSpeech(
     }
 
     private fun configureVoiceTone() {
+        selectPreferredMaleVoice(Locale.forLanguageTag("en-IN"))
         tts?.setPitch(voicePitch)
         tts?.setSpeechRate(voiceSpeed)
-        tts?.setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build(),
-        )
+        tts?.setAudioAttributes(buildSpeechAudioAttributes())
+    }
+
+    private fun buildSpeechAudioAttributes(): AudioAttributes {
+        val usage = if (voiceCallMode) {
+            AudioAttributes.USAGE_VOICE_COMMUNICATION
+        } else {
+            AudioAttributes.USAGE_ASSISTANT
+        }
+        return AudioAttributes.Builder()
+            .setUsage(usage)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+    }
+
+    /**
+     * Aligns TTS output stream with MODE_IN_COMMUNICATION so Android's hardware
+     * AcousticEchoCanceler cancels Jarvish's own voice from the microphone.
+     */
+    fun setVoiceCallMode(enabled: Boolean) {
+        if (voiceCallMode == enabled) return
+        voiceCallMode = enabled
+        if (isTtsReady) {
+            runCatching { tts?.setAudioAttributes(buildSpeechAudioAttributes()) }
+        }
+    }
+
+    /**
+     * Actively scans tts.voices and prefers an available Male voice matching
+     * "male", "-m-", "end", or "hie" in its name so Jarvish never defaults to a female voice.
+     */
+    private fun selectPreferredMaleVoice(targetLocale: Locale) {
+        val engine = tts ?: return
+        val availableVoices = runCatching { engine.voices }.getOrNull().orEmpty()
+        if (availableVoices.isEmpty()) return
+
+        val targetLang = targetLocale.language.lowercase(Locale.ROOT)
+        val candidates = availableVoices.filter { voice ->
+            val name = voice.name.orEmpty().lowercase(Locale.ROOT)
+            val isExplicitlyFemale = name.contains("female") || name.contains("-f-")
+            !isExplicitlyFemale && isMaleVoiceName(name)
+        }
+
+        val chosen: Voice? =
+            // 1. Exact locale + male hint (e.g. hi-IN / en-IN male)
+            candidates.firstOrNull { voice ->
+                voice.locale?.language?.equals(targetLang, ignoreCase = true) == true &&
+                    voice.locale?.country?.equals(targetLocale.country, ignoreCase = true) == true
+            }
+                // 2. Same language + male hint
+                ?: candidates.firstOrNull { voice ->
+                    voice.locale?.language?.equals(targetLang, ignoreCase = true) == true
+                }
+                // 3. Any Indian/English male voice
+                ?: candidates.firstOrNull { voice ->
+                    val lang = voice.locale?.language.orEmpty().lowercase(Locale.ROOT)
+                    lang == "en" || lang == "hi"
+                }
+                // 4. Any male voice available
+                ?: candidates.firstOrNull()
+
+        chosen?.let { voice ->
+            runCatching { engine.voice = voice }
+                .onFailure { err -> Log.w(TAG, "Unable to apply male voice=${voice.name}", err) }
+        }
+    }
+
+    private fun isMaleVoiceName(lowerName: String): Boolean {
+        return lowerName.contains("male") ||
+            lowerName.contains("-m-") ||
+            lowerName.contains("end") ||
+            lowerName.contains("hie")
     }
 
     private fun attachUtteranceListener() {
@@ -147,12 +217,56 @@ class JarvishTextToSpeech(
      * Plays a pre-recorded JARVISH audio clip from res/raw/ using MediaPlayer.
      * Cleans up any previous MediaPlayer or TTS playback first.
      */
+    fun playWelcomeOnce(
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
+        if (hasPlayedWelcome) {
+            onComplete?.invoke()
+            return false
+        }
+        hasPlayedWelcome = true
+        playClip(JarvishSoundClip.WELCOME, onComplete = onComplete)
+        return true
+    }
+
+    fun playReadyOnce(
+        onComplete: (() -> Unit)? = null,
+    ): Boolean {
+        if (hasPlayedReady) {
+            onComplete?.invoke()
+            return false
+        }
+        hasPlayedReady = true
+        playClip(JarvishSoundClip.READY, onComplete = onComplete)
+        return true
+    }
+
     fun playClip(
         clip: JarvishSoundClip,
         utteranceId: String = "clip_${clip.name.lowercase()}_${UUID.randomUUID()}",
         onComplete: (() -> Unit)? = null,
     ) {
         if (isReleased) return
+        if (clip == JarvishSoundClip.WELCOME && hasPlayedWelcome && !utteranceId.startsWith("clip_welcome_internal_")) {
+            mainHandler.post {
+                onComplete?.invoke()
+                listener?.onSpeechDone(utteranceId)
+            }
+            return
+        }
+        if (clip == JarvishSoundClip.READY && hasPlayedReady && !utteranceId.startsWith("clip_ready_task_")) {
+            mainHandler.post {
+                onComplete?.invoke()
+                listener?.onSpeechDone(utteranceId)
+            }
+            return
+        }
+        if (clip == JarvishSoundClip.WELCOME) {
+            hasPlayedWelcome = true
+        }
+        if (clip == JarvishSoundClip.READY) {
+            hasPlayedReady = true
+        }
         stop()
 
         if (!speakerEnabled) {
@@ -168,12 +282,7 @@ class JarvishTextToSpeech(
         activeUtteranceId = utteranceId
 
         runCatching {
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build(),
-            )
+            player.setAudioAttributes(buildSpeechAudioAttributes())
 
             appContext.resources.openRawResourceFd(clip.rawResId).use { afd ->
                 player.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
@@ -240,7 +349,7 @@ class JarvishTextToSpeech(
         utteranceId: String = "tts_${UUID.randomUUID()}",
     ) {
         if (isReleased) return
-        val cleaned = text.trim()
+        val cleaned = JarvishResponseFormatter.stripMarkdownForSpeech(text)
         if (cleaned.isEmpty()) return
 
         stop()
@@ -277,6 +386,7 @@ class JarvishTextToSpeech(
                 engine.setLanguage(Locale.US)
             }
         }
+        selectPreferredMaleVoice(resolvedLocale)
         engine.setPitch(voicePitch)
         engine.setSpeechRate(voiceSpeed)
         activeUtteranceId = utteranceId
@@ -333,7 +443,15 @@ class JarvishTextToSpeech(
 
     companion object {
         private const val TAG = "JarvishTTS"
-        const val DEFAULT_PITCH = 0.88f
-        const val DEFAULT_RATE = 1.0f
+        const val DEFAULT_PITCH = 0.78f
+        const val DEFAULT_RATE = 0.98f
+
+        @JvmField
+        @Volatile
+        var hasPlayedWelcome: Boolean = false
+
+        @JvmField
+        @Volatile
+        var hasPlayedReady: Boolean = false
     }
 }

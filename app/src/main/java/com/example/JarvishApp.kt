@@ -59,6 +59,33 @@ class JarvishApp : Application() {
         )
     }
 
+    val pcLink: com.example.automation.JarvishPcLink by lazy {
+        com.example.automation.JarvishPcLink(
+            context = this,
+            settingsManager = settingsManager,
+        )
+    }
+
+    val masterOrchestrator: com.example.automation.JarvishMasterOrchestrator by lazy {
+        com.example.automation.JarvishMasterOrchestrator(
+            context = this,
+            settingsManager = settingsManager,
+            pcLink = pcLink,
+        )
+    }
+
+    val crashAndWakeGuard: JarvishCrashAndWakeGuard by lazy {
+        JarvishCrashAndWakeGuard(this)
+    }
+
+    val multiTouchMapper: com.example.services.JarvishMultiTouchMapper by lazy {
+        com.example.services.JarvishMultiTouchMapper.getInstance(this)
+    }
+
+    val visionAnalyzer: com.example.ai.JarvishVisionAnalyzer by lazy {
+        com.example.ai.JarvishVisionAnalyzer(this)
+    }
+
     val hybridBrain: JarvishHybridBrain by lazy {
         JarvishHybridBrain(
             context = this,
@@ -71,6 +98,9 @@ class JarvishApp : Application() {
             macroEngine = macroEngine,
             smartBrain = smartBrain,
             systemExecutor = systemExecutor,
+            visionAnalyzer = visionAnalyzer,
+            masterOrchestrator = masterOrchestrator,
+            pcLink = pcLink,
         )
     }
 }

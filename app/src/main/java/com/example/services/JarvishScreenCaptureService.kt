@@ -335,6 +335,7 @@ class JarvishScreenCaptureService : Service() {
         stopProjectionOnly()
         activeInstance = null
         JarvishServiceBridge.setScreenSharing(false)
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
     }
 

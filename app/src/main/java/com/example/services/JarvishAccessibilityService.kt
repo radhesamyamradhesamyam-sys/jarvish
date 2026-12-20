@@ -13,6 +13,8 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.UshaSystemPermissions
+import com.example.util.JarvishClipboardHelper
 
 /**
  * Autonomous screen-control AccessibilityService for Jarvish:
@@ -56,6 +58,19 @@ class JarvishAccessibilityService : AccessibilityService() {
         return collected.toList()
     }
 
+    /**
+     * Returns all visible screen text joined into one readable string with friendly fallback messages.
+     */
+    fun readAllScreenText(maxItems: Int = 80): String {
+        rootInActiveWindow ?: return "Sir, abhi screen ka content access nahi ho paa raha."
+        val items = readScreenText(maxItems)
+        return if (items.isEmpty()) {
+            "Screen par koi padhne layak text nahi mila."
+        } else {
+            items.joinToString(separator = ". ").trim()
+        }
+    }
+
     private fun traverseText(
         node: AccessibilityNodeInfo?,
         out: MutableSet<String>,
@@ -97,7 +112,12 @@ class JarvishAccessibilityService : AccessibilityService() {
         )
         for (text in candidates) {
             URL_REGEX.findAll(text).forEach { match ->
-                val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+                var cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+                if (!cleaned.startsWith("http://", ignoreCase = true) &&
+                    !cleaned.startsWith("https://", ignoreCase = true)
+                ) {
+                    cleaned = "https://$cleaned"
+                }
                 if (isSafeWebUrl(cleaned) && out.size < maxItems) {
                     out.add(cleaned)
                 }
@@ -110,14 +130,17 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Finds the first visible http/https URL on screen and copies it to Android ClipboardManager.
+     * Finds the first visible URL on screen (http/https or bare domains like .com/.in) and copies it to ClipboardManager.
      */
     fun copyFirstVisibleLinkToClipboard(): String? {
         val url = findVisibleUrls(maxItems = 1).firstOrNull() ?: return null
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        JarvishClipboardHelper.markInternalCopy(url)
         clipboard.setPrimaryClip(ClipData.newPlainText("Jarvish Link", url))
         return url
     }
+
+    fun copyFirstVisibleLink(): String? = copyFirstVisibleLinkToClipboard()
 
     /**
      * Finds the first visible http/https URL on screen and opens it safely in the browser/app handler.
@@ -182,6 +205,11 @@ class JarvishAccessibilityService : AccessibilityService() {
         return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
+    fun clickByText(targetText: String): Boolean = clickNodeByText(targetText)
+
+    fun typeTextInFocusedField(textToType: String): Boolean =
+        typeTextInFocusedOrMatchingField(textToType)
+
     fun injectText(text: String): Boolean = typeTextInFocusedOrMatchingField(text)
 
     /**
@@ -212,6 +240,12 @@ class JarvishAccessibilityService : AccessibilityService() {
     fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
 
     fun performHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+
+    fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
+
+    fun goBack(): Boolean = performBack()
+
+    fun goHome(): Boolean = performHome()
 
     /**
      * Dispatches a single tap gesture at screen coordinates (x, y).
@@ -290,6 +324,16 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Convenience overload accepting raw `[x, y]` coordinate pairs for simultaneous multi-touch taps.
+     */
+    fun performMultiTouch(points: Array<FloatArray>, durationMs: Long = 90L): Boolean {
+        val mapped = points
+            .filter { it.size >= 2 }
+            .map { it[0] to it[1] }
+        return performMultiFingerTap(mapped, durationMs)
+    }
+
+    /**
      * Executes simultaneous multi-touch strokes via GestureDescription.
      * Supports 1..5 concurrent fingers via StrokeDescription paths.
      */
@@ -350,7 +394,13 @@ class JarvishAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "JarvishAccessibility"
         private const val MAX_SIMULTANEOUS_FINGERS = 5
-        private val URL_REGEX = Regex("https?://[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]+")
+        private val URL_REGEX = Regex(
+            "(?:https?://)?(?:www\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?:com|in|org|net|io|co|gov|edu|ai|app)(?:/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]*)?",
+            RegexOption.IGNORE_CASE,
+        )
+
+        const val ACCESSIBILITY_PERMISSION_PROMPT =
+            "Sir, screen control ke liye Accessibility permission on kijiye"
 
         @Volatile
         var instance: JarvishAccessibilityService? = null
@@ -359,5 +409,12 @@ class JarvishAccessibilityService : AccessibilityService() {
         @JvmStatic
         val isConnected: Boolean
             get() = instance != null
+
+        @JvmStatic
+        fun promptPermissionIfMissing(context: Context): Boolean {
+            if (instance != null) return false
+            UshaSystemPermissions.openAccessibilitySettings(context)
+            return true
+        }
     }
 }

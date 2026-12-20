@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -62,14 +61,7 @@ import com.example.ui.theme.CodeCommentGray
 import com.example.ui.theme.CodeKeywordBlue
 import com.example.ui.theme.CodeNumberAmber
 import com.example.ui.theme.CodeStringCyan
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextMuted
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
@@ -86,6 +78,7 @@ fun CodeCanvasOverlay(
     BackHandler(onBack = onClose)
     val context = LocalContext.current
     val copiedMsg = stringResource(R.string.canvas_copied)
+    val palette = JarvishHudColors
 
     val lineCount = remember(content) { content.lines().size }
     val wordCount = remember(content) {
@@ -95,7 +88,7 @@ fun CodeCanvasOverlay(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(JarvishBackground)
+            .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding(),
@@ -114,19 +107,19 @@ fun CodeCanvasOverlay(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = stringResource(R.string.action_back),
-                    tint = JarvishTextPrimary,
+                    tint = palette.textPrimary,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.canvas_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
                 Text(
                     text = stringResource(R.string.canvas_word_count, wordCount, lineCount),
                     style = MaterialTheme.typography.labelSmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
             }
             IconButton(
@@ -140,7 +133,7 @@ fun CodeCanvasOverlay(
                 Icon(
                     imageVector = Icons.Outlined.ContentCopy,
                     contentDescription = stringResource(R.string.canvas_copy),
-                    tint = JarvishTextPrimary,
+                    tint = palette.textPrimary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -149,8 +142,10 @@ fun CodeCanvasOverlay(
                 enabled = content.isNotBlank(),
                 shape = RoundedCornerShape(20.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = JarvishActionBlue,
-                    contentColor = JarvishBackground,
+                    containerColor = palette.accentCyan,
+                    contentColor = palette.background,
+                    disabledContainerColor = palette.accentSoft,
+                    disabledContentColor = palette.textMuted,
                 ),
                 modifier = Modifier
                     .padding(end = 8.dp)
@@ -165,7 +160,6 @@ fun CodeCanvasOverlay(
                 Text(
                     text = stringResource(R.string.canvas_insert_chat),
                     style = MaterialTheme.typography.labelMedium,
-                    color = JarvishBackground,
                 )
             }
         }
@@ -200,7 +194,7 @@ fun CodeCanvasOverlay(
             )
         }
 
-        HorizontalDivider(color = JarvishBorderLight, modifier = Modifier.padding(top = 6.dp))
+        HorizontalDivider(color = palette.divider, modifier = Modifier.padding(top = 6.dp))
 
         // Responsive Side-by-Side (Expanded/Wide) or Top-Bottom Split (Compact)
         BoxWithConstraints(
@@ -230,7 +224,7 @@ fun CodeCanvasOverlay(
                                     .weight(1f)
                                     .fillMaxHeight(),
                             )
-                            VerticalDivider(color = JarvishBorderLight)
+                            VerticalDivider(color = palette.divider)
                             CanvasPreviewPane(
                                 content = content,
                                 modifier = Modifier
@@ -247,7 +241,7 @@ fun CodeCanvasOverlay(
                                     .weight(1f)
                                     .fillMaxWidth(),
                             )
-                            HorizontalDivider(color = JarvishBorderLight)
+                            HorizontalDivider(color = palette.divider)
                             CanvasPreviewPane(
                                 content = content,
                                 modifier = Modifier
@@ -270,10 +264,11 @@ private fun CanvasModeChip(
     tag: String,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (selected) JarvishCyanSoft else JarvishSurfaceVariant,
-        border = BorderStroke(1.dp, if (selected) JarvishActionBlue.copy(alpha = 0.25f) else JarvishBorderLight),
+        color = if (selected) palette.accentSoft else palette.surfaceGlass,
+        border = BorderStroke(1.dp, if (selected) palette.glassBorderStrong else palette.glassBorder),
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
@@ -286,7 +281,7 @@ private fun CanvasModeChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,
-                color = if (selected) JarvishActionBlue else JarvishTextSecondary,
+                color = if (selected) palette.accentCyan else palette.textSecondary,
             )
         }
     }
@@ -300,16 +295,17 @@ private fun CodeEditorPane(
 ) {
     val lines = remember(content) { content.lines().ifEmpty { listOf("") } }
     val scrollState = rememberScrollState()
+    val palette = JarvishHudColors
 
     Column(
         modifier = modifier
-            .background(JarvishSurfaceVariant.copy(alpha = 0.65f))
+            .background(palette.surface.copy(alpha = 0.65f))
             .padding(14.dp),
     ) {
         Text(
             text = stringResource(R.string.canvas_tab_code).uppercase(),
             style = MaterialTheme.typography.labelSmall,
-            color = JarvishTextSecondary,
+            color = palette.textSecondary,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Row(
@@ -328,7 +324,7 @@ private fun CodeEditorPane(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
-                            color = JarvishTextMuted,
+                            color = palette.textMuted,
                         ),
                     )
                 }
@@ -341,7 +337,7 @@ private fun CodeEditorPane(
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
-                            color = JarvishTextMuted,
+                            color = palette.textMuted,
                         ),
                     )
                 }
@@ -352,9 +348,9 @@ private fun CodeEditorPane(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 13.sp,
                         lineHeight = 20.sp,
-                        color = JarvishTextPrimary,
+                        color = palette.textPrimary,
                     ),
-                    cursorBrush = SolidColor(JarvishActionBlue),
+                    cursorBrush = SolidColor(palette.accentCyan),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("canvas_editor_input"),
@@ -371,22 +367,23 @@ private fun CanvasPreviewPane(
 ) {
     val highlighted = remember(content) { highlightSnippet(content) }
     val scrollState = rememberScrollState()
+    val palette = JarvishHudColors
 
     Column(
         modifier = modifier
-            .background(JarvishBackground)
+            .background(palette.background)
             .padding(14.dp),
     ) {
         Text(
             text = stringResource(R.string.canvas_tab_preview).uppercase(),
             style = MaterialTheme.typography.labelSmall,
-            color = JarvishTextSecondary,
+            color = palette.textSecondary,
             modifier = Modifier.padding(bottom = 8.dp),
         )
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = JarvishSurfaceVariant,
-            border = BorderStroke(1.dp, JarvishBorderLight),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
             modifier = Modifier.fillMaxSize(),
         ) {
             Box(
@@ -405,7 +402,7 @@ private fun CanvasPreviewPane(
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 13.sp,
                         lineHeight = 21.sp,
-                        color = JarvishTextPrimary,
+                        color = palette.textPrimary,
                     ),
                 )
             }

@@ -26,6 +26,7 @@ data class DevicePermissionStatus(
     val overlayGranted: Boolean = false,
     val accessibilityEnabled: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
+    val notificationAccessEnabled: Boolean = false,
 )
 
 object SystemPermissionHelper {
@@ -51,12 +52,15 @@ object SystemPermissionHelper {
 
         val batteryIgnored = UshaSystemPermissions.isIgnoringBatteryOptimizations(context)
 
+        val notifAccess = UshaSystemPermissions.isNotificationListenerEnabled(context)
+
         return DevicePermissionStatus(
             microphoneGranted = mic,
             cameraGranted = cam,
             overlayGranted = overlay,
             accessibilityEnabled = accessibility,
             batteryOptimizationIgnored = batteryIgnored,
+            notificationAccessEnabled = notifAccess,
         )
     }
 
@@ -90,6 +94,9 @@ object SystemPermissionHelper {
 
     fun openBatteryOptimizationSettings(context: Context) =
         UshaSystemPermissions.openBatteryOptimizationSettings(context)
+
+    fun openNotificationListenerSettings(context: Context) =
+        UshaSystemPermissions.openNotificationListenerSettings(context)
 
     fun openAppDetailsSettings(context: Context) {
         val intent = Intent(

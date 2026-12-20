@@ -21,7 +21,11 @@ import com.example.ui.state.JarvishUiState
 import com.example.ui.state.LiveVoiceState
 import com.example.ui.state.PendingAttachment
 import android.content.Context
+import com.example.ai.JarvishSmartBrain
+import com.example.ai.ResponseMode
+import com.example.util.ClipboardSnippet
 import com.example.util.DevicePermissionStatus
+import com.example.util.JarvishClipboardHelper
 import com.example.util.SystemPermissionHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,6 +53,7 @@ class ChatViewModel(
     private val learningAndServer: UshaLearningAndServer? = null,
     private val appAndBuildHelper: JarvishAppAndBuildHelper? = null,
     private val macroEngine: JarvishMacroEngine? = null,
+    private val smartBrain: JarvishSmartBrain? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -64,8 +69,11 @@ class ChatViewModel(
             speakInTextMode = settingsManager.isSpeakInTextModeEnabled(),
             serverUrl = settingsManager.getServerUrl(),
             serverToken = settingsManager.getServerToken(),
+            windowsPcUrl = settingsManager.getWindowsPcUrl(),
             learnedSkills = learningAndServer?.getAllSkills().orEmpty(),
             macros = macroEngine?.getAllMacros().orEmpty(),
+            isHudDarkMode = settingsManager.isHudDarkModeEnabled(),
+            handsFreeWakeEnabled = settingsManager.isHandsFreeWakeEnabled(),
         ),
     )
     val uiState: StateFlow<JarvishUiState> = _uiState.asStateFlow()
@@ -118,6 +126,7 @@ class ChatViewModel(
     }
 
     fun startNewChat() {
+        hybridBrain.clearConversationContext()
         activeConversationIdFlow.value = null
         _uiState.update {
             it.copy(
@@ -161,6 +170,7 @@ class ChatViewModel(
     }
 
     fun clearAllConversations() {
+        hybridBrain.clearConversationContext()
         viewModelScope.launch {
             repository.clearAllConversations()
             activeConversationIdFlow.value = null
@@ -209,10 +219,20 @@ class ChatViewModel(
                 )
             }
 
-            val query = text.ifBlank { attachment?.label.orEmpty() }
+            val isImageAttachment = attachment?.type == AttachmentType.PHOTO ||
+                attachment?.type == AttachmentType.CAMERA ||
+                attachment?.type == AttachmentType.OCR_TRANSLATE
+            val query = if (isImageAttachment) {
+                text
+            } else {
+                text.ifBlank { attachment?.label.orEmpty() }
+            }
             val result = hybridBrain.process(
                 userInput = query,
                 languageTag = current.voiceLanguage.localeTag,
+                attachmentUri = attachment?.uri,
+                attachmentType = attachment?.type?.storageKey,
+                isVoiceMode = false,
             )
 
             val assistantMsgId = repository.saveAssistantMessage(
@@ -241,8 +261,9 @@ class ChatViewModel(
             if (result.executedDeviceCommand) {
                 onCommandExecuted?.invoke()
             }
-            if (current.speakInTextMode) {
-                onAutoSpeakReply?.invoke(result, assistantMsgId)
+            // Enforce dual mode: text chat stays silent unless caller explicitly opts in
+            if (onAutoSpeakReply != null && current.speakInTextMode) {
+                onAutoSpeakReply(result, assistantMsgId)
             }
         }
     }
@@ -282,6 +303,7 @@ class ChatViewModel(
             val result = hybridBrain.process(
                 userInput = cleaned,
                 languageTag = current.voiceLanguage.localeTag,
+                isVoiceMode = true,
             )
 
             val assistantMsgId = repository.saveAssistantMessage(
@@ -435,6 +457,20 @@ class ChatViewModel(
         _uiState.update { it.copy(voiceSpeed = clamped) }
     }
 
+    fun toggleHudDarkMode() {
+        setHudDarkMode(!_uiState.value.isHudDarkMode)
+    }
+
+    fun setHudDarkMode(enabled: Boolean) {
+        settingsManager.setHudDarkMode(enabled)
+        _uiState.update { it.copy(isHudDarkMode = enabled) }
+    }
+
+    fun setHandsFreeWakeEnabled(enabled: Boolean) {
+        settingsManager.setHandsFreeWakeEnabled(enabled)
+        _uiState.update { it.copy(handsFreeWakeEnabled = enabled) }
+    }
+
     fun setSpeakInTextMode(enabled: Boolean) {
         settingsManager.setSpeakInTextMode(enabled)
         _uiState.update { it.copy(speakInTextMode = enabled) }
@@ -465,6 +501,25 @@ class ChatViewModel(
                     isTestingServer = false,
                     serverStatusMessage = res.reply,
                     serverStatusOk = !res.isError,
+                )
+            }
+        }
+    }
+
+    fun setWindowsPcUrl(url: String) {
+        settingsManager.setWindowsPcUrl(url)
+        _uiState.update { it.copy(windowsPcUrl = url, pcLinkStatusMessage = null) }
+    }
+
+    fun testWindowsPcConnection() {
+        _uiState.update { it.copy(isTestingPcLink = true, pcLinkStatusMessage = null) }
+        viewModelScope.launch {
+            val res = hybridBrain.testWindowsPcConnection()
+            _uiState.update {
+                it.copy(
+                    isTestingPcLink = false,
+                    pcLinkStatusMessage = res.reply,
+                    pcLinkStatusOk = res.success,
                 )
             }
         }
@@ -587,6 +642,89 @@ class ChatViewModel(
         _uiState.update { it.copy(statusBannerMessage = null) }
     }
 
+    fun refreshClipboardSnippet(context: Context) {
+        val snippet = JarvishClipboardHelper.readCurrentSnippet(context)
+        _uiState.update { it.copy(clipboardSnippet = snippet) }
+    }
+
+    fun dismissClipboardSnippet(snippet: ClipboardSnippet) {
+        JarvishClipboardHelper.dismissSnippet(snippet)
+        _uiState.update { it.copy(clipboardSnippet = null) }
+    }
+
+    fun summarizeClipboardSnippet(snippet: ClipboardSnippet, defaultTitle: String) {
+        JarvishClipboardHelper.dismissSnippet(snippet)
+        _uiState.update { it.copy(clipboardSnippet = null) }
+        val current = _uiState.value
+        viewModelScope.launch {
+            val convId = repository.saveUserMessage(
+                conversationId = current.activeConversationId,
+                content = "Summarize clipboard: ${snippet.preview}",
+                defaultTitle = defaultTitle,
+            )
+            activeConversationIdFlow.value = convId
+            _uiState.update { it.copy(activeConversationId = convId, isProcessingReply = true) }
+
+            val summary = smartBrain?.summarizeClipboardText(snippet.rawText, ResponseMode.TEXT)
+                ?: hybridBrain.process(
+                    userInput = "summarize clipboard",
+                    languageTag = current.voiceLanguage.localeTag,
+                    isVoiceMode = false,
+                ).replyText
+
+            repository.saveAssistantMessage(
+                conversationId = convId,
+                content = summary,
+                isPlaceholderAi = false,
+                isVoiceReply = false,
+            )
+            _uiState.update { it.copy(isProcessingReply = false) }
+        }
+    }
+
+    fun saveClipboardToMemory(snippet: ClipboardSnippet, confirmationMsg: String) {
+        JarvishClipboardHelper.dismissSnippet(snippet)
+        smartBrain?.saveNote(snippet.rawText)
+        _uiState.update {
+            it.copy(
+                clipboardSnippet = null,
+                statusBannerMessage = confirmationMsg,
+            )
+        }
+    }
+
+    fun runOcrTranslateCapture(uriString: String, label: String, defaultTitle: String) {
+        val current = _uiState.value
+        viewModelScope.launch {
+            val convId = repository.saveUserMessage(
+                conversationId = current.activeConversationId,
+                content = "Scan & Translate",
+                attachmentUri = uriString,
+                attachmentLabel = label,
+                attachmentType = AttachmentType.OCR_TRANSLATE.storageKey,
+                defaultTitle = defaultTitle,
+            )
+            activeConversationIdFlow.value = convId
+            _uiState.update { it.copy(activeConversationId = convId, isProcessingReply = true) }
+
+            val result = hybridBrain.process(
+                userInput = "",
+                languageTag = current.voiceLanguage.localeTag,
+                attachmentUri = uriString,
+                attachmentType = AttachmentType.OCR_TRANSLATE.storageKey,
+                isVoiceMode = false,
+            )
+
+            repository.saveAssistantMessage(
+                conversationId = convId,
+                content = result.replyText,
+                isPlaceholderAi = false,
+                isVoiceReply = false,
+            )
+            _uiState.update { it.copy(isProcessingReply = false) }
+        }
+    }
+
     class Factory(
         private val repository: JarvishRepository,
         private val hybridBrain: JarvishHybridBrain,
@@ -595,6 +733,7 @@ class ChatViewModel(
         private val learningAndServer: UshaLearningAndServer? = null,
         private val appAndBuildHelper: JarvishAppAndBuildHelper? = null,
         private val macroEngine: JarvishMacroEngine? = null,
+        private val smartBrain: JarvishSmartBrain? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -606,6 +745,7 @@ class ChatViewModel(
                 learningAndServer,
                 appAndBuildHelper,
                 macroEngine,
+                smartBrain,
             ) as T
         }
     }

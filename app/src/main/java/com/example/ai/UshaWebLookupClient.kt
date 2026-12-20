@@ -14,6 +14,8 @@ import java.util.concurrent.TimeUnit
 data class WebLookupResult(
     val summary: String,
     val source: String,
+    val title: String = "",
+    val detailedSummary: String = "",
 )
 
 sealed interface WebLookupOutcome {
@@ -91,6 +93,7 @@ class UshaWebLookupClient {
 
                 val json = JSONObject(body)
                 val pageType = json.optString("type").lowercase(Locale.ROOT)
+                val title = json.optString("title").trim()
                 if (pageType == "disambiguation" || pageType == "no-extract") {
                     return WebLookupOutcome.NotFound
                 }
@@ -98,10 +101,10 @@ class UshaWebLookupClient {
                 val extract = json.optString("extract").trim()
                 if (extract.isBlank()) return WebLookupOutcome.NotFound
 
+                val detailed = formatDetailedExtract(extract)
                 val formatted = formatToTwoCleanSentences(extract)
                 if (formatted.isBlank()) return WebLookupOutcome.NotFound
-                val lower = formatted.lowercase(Locale.ROOT)
-                if (lower.contains("may refer to:") || lower.contains("can refer to:")) {
+                if (looksLikeDisambiguation(extract) || looksLikeDisambiguation(formatted)) {
                     return WebLookupOutcome.NotFound
                 }
 
@@ -109,6 +112,8 @@ class UshaWebLookupClient {
                     WebLookupResult(
                         summary = formatted,
                         source = if (preferHindi) "Wikipedia (HI)" else "Wikipedia",
+                        title = title,
+                        detailedSummary = detailed.ifBlank { formatted },
                     ),
                 )
             }
@@ -137,19 +142,35 @@ class UshaWebLookupClient {
                 if (body.isBlank()) return WebLookupOutcome.NotFound
 
                 val json = JSONObject(body)
+                val heading = json.optString("Heading").trim()
                 val abstractText = json.optString("AbstractText").trim()
-                if (abstractText.isNotEmpty()) {
+                if (abstractText.isNotEmpty() && !looksLikeDisambiguation(abstractText)) {
+                    val detailed = formatDetailedExtract(abstractText)
                     val formatted = formatToTwoCleanSentences(abstractText)
                     if (formatted.isNotEmpty()) {
                         val source = json.optString("AbstractSource").ifBlank { "DuckDuckGo" }
-                        return WebLookupOutcome.Found(WebLookupResult(summary = formatted, source = source))
+                        return WebLookupOutcome.Found(
+                            WebLookupResult(
+                                summary = formatted,
+                                source = source,
+                                title = heading,
+                                detailedSummary = detailed.ifBlank { formatted },
+                            ),
+                        )
                     }
                 }
                 val answer = json.optString("Answer").trim()
-                if (answer.isNotEmpty()) {
+                if (answer.isNotEmpty() && !looksLikeDisambiguation(answer)) {
                     val formatted = formatToTwoCleanSentences(answer)
                     if (formatted.isNotEmpty()) {
-                        return WebLookupOutcome.Found(WebLookupResult(summary = formatted, source = "DuckDuckGo"))
+                        return WebLookupOutcome.Found(
+                            WebLookupResult(
+                                summary = formatted,
+                                source = "DuckDuckGo",
+                                title = heading,
+                                detailedSummary = formatted,
+                            ),
+                        )
                     }
                 }
                 WebLookupOutcome.NotFound
@@ -161,7 +182,7 @@ class UshaWebLookupClient {
         }
     }
 
-    private fun extractCleanTopic(raw: String): String {
+    fun extractCleanTopic(raw: String): String {
         var cleaned = raw.trim().trimEnd('?', '.', '!', '।')
         val lower = cleaned.lowercase(Locale.ROOT)
         val prefixes = listOf(
@@ -206,29 +227,58 @@ class UshaWebLookupClient {
         return cleaned.ifBlank { raw.trim() }
     }
 
-    private fun formatToTwoCleanSentences(raw: String): String {
+    private fun formatDetailedExtract(raw: String): String {
+        val cleaned = cleanRawExtract(raw)
+        if (cleaned.isBlank()) return ""
+        return JarvishResponseFormatter.splitIntoSentences(cleaned)
+            .take(4)
+            .joinToString(" ")
+            .trim()
+    }
+
+    private fun cleanRawExtract(raw: String): String {
         var text = decodeBasicHtmlEntities(raw)
-        // Strip raw HTML tags
         text = HTML_TAG_REGEX.replace(text, " ")
-        // Strip Wikipedia/DuckDuckGo citation brackets like [1], [a], [citation needed]
         text = CITATION_BRACKET_REGEX.replace(text, "")
-        // Strip "(listen)" phonetic artifacts and empty parentheses
         text = LISTEN_NOTE_REGEX.replace(text, "")
         text = EMPTY_PARENS_REGEX.replace(text, "")
-        // Strip leading robotic prefixes
         text = ROBOTIC_PREFIX_REGEX.replace(text, "")
-        // Clean stray spaces around punctuation and collapse whitespace
         text = MULTI_SPACE_REGEX.replace(text, " ").trim()
         text = SPACE_BEFORE_PUNCT_REGEX.replace(text, "$1")
+        return text
+    }
+
+    private fun formatToTwoCleanSentences(raw: String): String {
+        val text = cleanRawExtract(raw)
         if (text.isBlank()) return ""
 
-        val sentences = splitIntoSentences(text)
+        val sentences = JarvishResponseFormatter.splitIntoSentences(text)
         val picked = sentences.take(2).joinToString(" ").trim()
-        return if (picked.length <= 360) {
-            picked
+        return compressToMaxWords(picked, MAX_SUMMARY_WORDS)
+    }
+
+    private fun looksLikeDisambiguation(text: String): Boolean {
+        val lower = text.lowercase(Locale.ROOT)
+        return lower.contains("may refer to") ||
+            lower.contains("can refer to") ||
+            lower.contains("refer to:") ||
+            lower.contains("disambiguation") ||
+            lower.contains("is a list of") ||
+            lower.contains("multiple meanings") ||
+            lower.contains("topics referred to by the same term")
+    }
+
+    private fun compressToMaxWords(text: String, maxWords: Int): String {
+        val words = text.split(MULTI_SPACE_REGEX).filter { it.isNotBlank() }
+        if (words.size <= maxWords) return text.trim()
+        val firstSentence = splitIntoSentences(text).firstOrNull().orEmpty().trim()
+        val firstWords = firstSentence.split(MULTI_SPACE_REGEX).filter { it.isNotBlank() }
+        val chosen = if (firstWords.size in 4..maxWords) {
+            firstSentence
         } else {
-            picked.take(340).substringBeforeLast(' ').trimEnd(',', ';', ':') + "…"
+            words.take(maxWords).joinToString(" ").trimEnd(',', ';', ':', '—', '-') + "."
         }
+        return chosen
     }
 
     private fun splitIntoSentences(text: String): List<String> {
@@ -292,6 +342,7 @@ class UshaWebLookupClient {
 
     companion object {
         private const val USER_AGENT = "JarvishAssistant/1.0 (Android)"
+        private const val MAX_SUMMARY_WORDS = 24
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val CITATION_BRACKET_REGEX = Regex("\\[[^\\]]{1,24}\\]")
         private val LISTEN_NOTE_REGEX = Regex("\\(\\s*(?:listen|pronunciation|audio)\\s*\\)", RegexOption.IGNORE_CASE)

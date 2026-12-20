@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,13 +13,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -35,17 +37,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishEndRedSoft
-import com.example.ui.theme.JarvishSuccessGreen
-import com.example.ui.theme.JarvishSuccessGreenSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 
 @Composable
 fun RemoteServerSection(
@@ -57,9 +49,16 @@ fun RemoteServerSection(
     onServerUrlChange: (String) -> Unit,
     onServerTokenChange: (String) -> Unit,
     onTestConnection: () -> Unit,
+    windowsPcUrl: String = "",
+    isTestingPcLink: Boolean = false,
+    pcLinkStatusMessage: String? = null,
+    pcLinkStatusOk: Boolean = false,
+    onWindowsPcUrlChange: (String) -> Unit = {},
+    onTestPcLink: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -67,13 +66,13 @@ fun RemoteServerSection(
         Text(
             text = stringResource(R.string.settings_server_section),
             style = MaterialTheme.typography.labelLarge,
-            color = JarvishTextSecondary,
+            color = palette.textSecondary,
         )
 
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = JarvishSurfaceVariant,
-            border = BorderStroke(1.dp, JarvishBorderLight),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("settings_remote_server_card"),
@@ -87,7 +86,7 @@ fun RemoteServerSection(
                 Text(
                     text = stringResource(R.string.settings_server_desc),
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
 
                 OutlinedTextField(
@@ -97,12 +96,14 @@ fun RemoteServerSection(
                     placeholder = { Text(stringResource(R.string.settings_server_url_hint)) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = JarvishCyan,
-                        unfocusedBorderColor = JarvishBorderLight,
-                        focusedContainerColor = JarvishBackground,
-                        unfocusedContainerColor = JarvishBackground,
-                        focusedTextColor = JarvishTextPrimary,
-                        unfocusedTextColor = JarvishTextPrimary,
+                        focusedBorderColor = palette.accentCyan,
+                        unfocusedBorderColor = palette.glassBorder,
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accentCyan,
+                        unfocusedLabelColor = palette.textSecondary,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -117,12 +118,14 @@ fun RemoteServerSection(
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = JarvishCyan,
-                        unfocusedBorderColor = JarvishBorderLight,
-                        focusedContainerColor = JarvishBackground,
-                        unfocusedContainerColor = JarvishBackground,
-                        focusedTextColor = JarvishTextPrimary,
-                        unfocusedTextColor = JarvishTextPrimary,
+                        focusedBorderColor = palette.accentCyan,
+                        unfocusedBorderColor = palette.glassBorder,
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accentCyan,
+                        unfocusedLabelColor = palette.textSecondary,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -133,13 +136,13 @@ fun RemoteServerSection(
                 Text(
                     text = stringResource(R.string.settings_server_hint_http),
                     style = MaterialTheme.typography.labelSmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
 
                 if (!serverStatusMessage.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (serverStatusOk) JarvishSuccessGreenSoft else JarvishEndRedSoft,
+                        color = if (serverStatusOk) palette.successSoft else palette.dangerSoft,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -153,14 +156,14 @@ fun RemoteServerSection(
                                     Icons.Rounded.ErrorOutline
                                 },
                                 contentDescription = null,
-                                tint = if (serverStatusOk) JarvishSuccessGreen else JarvishEndRed,
+                                tint = if (serverStatusOk) palette.success else palette.danger,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = serverStatusMessage,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (serverStatusOk) JarvishSuccessGreen else JarvishEndRed,
+                                color = if (serverStatusOk) palette.success else palette.danger,
                             )
                         }
                     }
@@ -174,8 +177,10 @@ fun RemoteServerSection(
                     enabled = !isTestingServer && serverUrl.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = JarvishActionBlue,
-                        contentColor = JarvishBackground,
+                        containerColor = palette.accentCyan,
+                        contentColor = palette.background,
+                        disabledContainerColor = palette.accentSoft,
+                        disabledContentColor = palette.textMuted,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -186,7 +191,7 @@ fun RemoteServerSection(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = JarvishBackground,
+                            color = palette.background,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.settings_server_testing))
@@ -198,6 +203,109 @@ fun RemoteServerSection(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.settings_server_test))
+                    }
+                }
+
+                HorizontalDivider(
+                    color = palette.glassBorder,
+                    thickness = 1.dp,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+
+                Text(
+                    text = stringResource(R.string.settings_pc_link_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                )
+
+                OutlinedTextField(
+                    value = windowsPcUrl,
+                    onValueChange = onWindowsPcUrlChange,
+                    label = { Text(stringResource(R.string.settings_pc_link_label)) },
+                    placeholder = { Text(stringResource(R.string.settings_pc_link_hint)) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accentCyan,
+                        unfocusedBorderColor = palette.glassBorder,
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accentCyan,
+                        unfocusedLabelColor = palette.textSecondary,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_pc_link_input"),
+                )
+
+                if (!pcLinkStatusMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (pcLinkStatusOk) palette.successSoft else palette.dangerSoft,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (pcLinkStatusOk) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Rounded.ErrorOutline
+                                },
+                                contentDescription = null,
+                                tint = if (pcLinkStatusOk) palette.success else palette.danger,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = pcLinkStatusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (pcLinkStatusOk) palette.success else palette.danger,
+                            )
+                        }
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTestPcLink()
+                    },
+                    enabled = !isTestingPcLink && windowsPcUrl.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, palette.accentCyan),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("settings_pc_link_test_button"),
+                ) {
+                    if (isTestingPcLink) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accentCyan,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_pc_link_testing),
+                            color = palette.accentCyan,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = palette.accentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.settings_pc_link_test),
+                            color = palette.accentCyan,
+                        )
                     }
                 }
             }

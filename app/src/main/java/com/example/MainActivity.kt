@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -63,7 +64,9 @@ import com.example.ui.components.LiveAttachmentBottomSheet
 import com.example.ui.components.JarvishEmptyHomeState
 import com.example.ui.components.JarvishFloatingInputBar
 import com.example.ui.components.JarvishMessageList
+import com.example.ui.components.JarvishTelemetryStrip
 import com.example.ui.components.JarvishTopBar
+import com.example.ui.components.SmartClipboardBanner
 import com.example.ui.screens.CodeCanvasOverlay
 import com.example.ui.screens.LiveModeOverlay
 import com.example.ui.screens.SettingsOverlay
@@ -74,10 +77,13 @@ import com.example.ui.state.LiveVoiceState
 import com.example.ui.state.PendingAttachment
 import com.example.services.JarvishCoreService
 import com.example.services.JarvishFloatingOverlayService
+import com.example.services.JarvishNotifier
 import com.example.services.JarvishScreenCaptureService
 import com.example.services.JarvishServiceBridge
-import com.example.ui.theme.JarvishBackground
+import com.example.ui.theme.HudObsidianBg
+import com.example.ui.theme.JarvishHudColors
 import com.example.ui.theme.JarvishTheme
+import com.example.util.JarvishClipboardHelper
 import com.example.util.SystemPermissionHelper
 import com.example.voice.JarvishSoundClip
 import com.example.voice.JarvishTextToSpeech
@@ -97,12 +103,15 @@ class MainActivity : ComponentActivity() {
             app.learningAndServer,
             app.appAndBuildHelper,
             app.macroEngine,
+            app.smartBrain,
         )
     }
 
     private lateinit var jarvishTts: JarvishTextToSpeech
     private lateinit var voiceLoopController: JarvishVoiceLoopController
-    private var welcomePlayedOnce = false
+    private val crashAndWakeGuard: JarvishCrashAndWakeGuard by lazy {
+        (application as JarvishApp).crashAndWakeGuard
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -113,6 +122,7 @@ class MainActivity : ComponentActivity() {
             tts = jarvishTts,
             callbacks = object : VoiceLoopCallbacks {
                 override fun onListeningStarted() {
+                    crashAndWakeGuard.stopWakeMonitor()
                     JarvishServiceBridge.setVoiceActive(true)
                     JarvishServiceBridge.setVoiceAmplitude(0.35f)
                     val state = chatViewModel.uiState.value
@@ -139,35 +149,28 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onFinalTranscript(text: String) {
-                    val state = chatViewModel.uiState.value
-                    val isFloatingOrLive = state.activeOverlay == ActiveScreenOverlay.LIVE_MODE ||
-                        JarvishServiceBridge.isScreenSharing.value ||
-                        JarvishServiceBridge.isOverlayVisible.value
-                    if (isFloatingOrLive) {
-                        // Unified floating / Live voice workflow: capture screen context + run brain + speak short reply
-                        chatViewModel.handleSpokenQuery(
-                            transcript = text,
-                            defaultTitle = getString(R.string.drawer_default_chat_title),
-                        ) { result, msgId ->
-                            chatViewModel.setSpeakingMessageId(msgId)
-                            if (result.playDoneClipOnly) {
-                                voiceLoopController.playDoneClip()
-                            } else {
-                                voiceLoopController.speakReply(
-                                    text = result.replyText,
-                                    localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag,
-                                    utteranceId = "msg_$msgId",
-                                )
-                            }
+                    chatViewModel.setVoiceListening(false)
+                    // Automatic dual mode: speaking via Mic or Live mode = spoken voice reply only
+                    jarvishTts.setSpeakerEnabled(true)
+                    chatViewModel.handleSpokenQuery(
+                        transcript = text,
+                        defaultTitle = getString(R.string.drawer_default_chat_title),
+                    ) { result, msgId ->
+                        chatViewModel.setSpeakingMessageId(msgId)
+                        if (result.playDoneClipOnly) {
+                            voiceLoopController.playDoneClip()
+                        } else {
+                            voiceLoopController.speakReply(
+                                text = result.replyText,
+                                localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag,
+                                utteranceId = "msg_$msgId",
+                            )
                         }
-                    } else {
-                        // Bottom bar single dictation: fill input bar silently
-                        chatViewModel.setVoiceListening(false)
-                        chatViewModel.setDictationTranscript(text)
                     }
                 }
 
                 override fun onSpeakingStarted(utteranceId: String) {
+                    crashAndWakeGuard.stopWakeMonitor()
                     JarvishServiceBridge.setVoiceActive(true)
                     JarvishServiceBridge.setVoiceAmplitude(0.55f)
                     val state = chatViewModel.uiState.value
@@ -216,16 +219,36 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.White.toArgb(), Color.White.toArgb()),
         )
 
-        // Play custom Jarvish welcome clip once on app launch
-        if (!welcomePlayedOnce) {
-            welcomePlayedOnce = true
-            jarvishTts.playClip(JarvishSoundClip.WELCOME)
+        // Ensure task completion channel exists and clear any stale idle notification on launch
+        JarvishNotifier.ensureChannel(this)
+        if (!JarvishServiceBridge.isScreenSharing.value) {
+            JarvishNotifier.cancelIdleServiceNotifications(this)
         }
+
+        // Play custom Jarvish welcome clip strictly ONCE per app process launch
+        jarvishTts.playWelcomeOnce()
 
         handleOverlayIntent(intent)
 
         setContent {
-            JarvishTheme {
+            val rootUiState by chatViewModel.uiState.collectAsStateWithLifecycle()
+            val isDarkHud = rootUiState.isHudDarkMode
+            LaunchedEffect(isDarkHud) {
+                if (isDarkHud) {
+                    val obsidian = HudObsidianBg.toArgb()
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.dark(obsidian),
+                        navigationBarStyle = SystemBarStyle.dark(obsidian),
+                    )
+                } else {
+                    val white = Color.White.toArgb()
+                    enableEdgeToEdge(
+                        statusBarStyle = SystemBarStyle.light(white, white),
+                        navigationBarStyle = SystemBarStyle.light(white, white),
+                    )
+                }
+            }
+            JarvishTheme(isHudDarkMode = isDarkHud) {
                 JarvishRootScreen(
                     viewModel = chatViewModel,
                     jarvishTts = jarvishTts,
@@ -248,6 +271,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        crashAndWakeGuard.stopWakeMonitor()
         // Ensure SpeechRecognizer, MediaPlayer, and TextToSpeech are released cleanly
         voiceLoopController.destroy()
         super.onDestroy()
@@ -268,11 +292,15 @@ private fun JarvishRootScreen(
     val scope = rememberCoroutineScope()
 
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraForOcrTranslate by remember { mutableStateOf(false) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val defaultChatTitle = stringResource(R.string.drawer_default_chat_title)
     val photoLabel = stringResource(R.string.attachment_photo_label)
     val cameraLabel = stringResource(R.string.attachment_camera_label)
+    val ocrLabel = stringResource(R.string.attachment_ocr_label)
+    val clipboardSavedMsg = stringResource(R.string.clipboard_saved_msg)
+    val clipboardOpenFailedMsg = stringResource(R.string.clipboard_open_failed)
     val fileLabel = stringResource(R.string.attachment_file_label)
     val canvasLabel = stringResource(R.string.attachment_canvas_label)
     val screenLabel = stringResource(R.string.attachment_screen_label)
@@ -289,7 +317,17 @@ private fun JarvishRootScreen(
     val testVoiceEn = stringResource(R.string.settings_test_voice_en)
     val testVoiceHi = stringResource(R.string.settings_test_voice_hi)
 
+    val contactsPermDeniedMsg = stringResource(R.string.contacts_permission_denied)
     val isScreenSharingActive by JarvishServiceBridge.isScreenSharing.collectAsStateWithLifecycle()
+    val requestedBrightness by JarvishServiceBridge.requestedBrightness.collectAsStateWithLifecycle()
+
+    LaunchedEffect(requestedBrightness) {
+        val target = requestedBrightness ?: return@LaunchedEffect
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val lp = activity.window.attributes
+        lp.screenBrightness = target.coerceIn(0.05f, 1.0f)
+        activity.window.attributes = lp
+    }
 
     // Keep voice controller language, tuning, auto-listen loop, speaker state, and service bridge synced with UI
     LaunchedEffect(uiState.voiceLanguage) {
@@ -329,9 +367,10 @@ private fun JarvishRootScreen(
                 viewModel.closeOverlay()
             }
         }
+        val crashAndWakeGuard = (context.applicationContext as JarvishApp).crashAndWakeGuard
         JarvishServiceBridge.onVoiceAskRequested = {
-            val status = SystemPermissionHelper.checkAll(context)
-            if (status.microphoneGranted && voiceLoopController.isRecognitionAvailable()) {
+            if (crashAndWakeGuard.canRunVoice(context) && voiceLoopController.isRecognitionAvailable()) {
+                crashAndWakeGuard.stopWakeMonitor()
                 voiceLoopController.setMuted(false)
                 voiceLoopController.bargeInAndListen()
             }
@@ -341,6 +380,39 @@ private fun JarvishRootScreen(
             JarvishServiceBridge.onStopScreenShareRequested = null
             JarvishServiceBridge.onStopCoreRequested = null
             JarvishServiceBridge.onVoiceAskRequested = null
+            JarvishServiceBridge.onContactsPermissionRequested = null
+        }
+    }
+
+    val crashAndWakeGuard = remember {
+        (context.applicationContext as JarvishApp).crashAndWakeGuard
+    }
+    LaunchedEffect(
+        uiState.handsFreeWakeEnabled,
+        uiState.activeOverlay,
+        uiState.liveVoiceState,
+        uiState.liveMuted,
+        uiState.isVoiceListening,
+        uiState.speakingMessageId,
+        uiState.permissions.microphoneGranted,
+    ) {
+        val shouldArmInLive = uiState.handsFreeWakeEnabled &&
+            uiState.activeOverlay == ActiveScreenOverlay.LIVE_MODE &&
+            uiState.liveVoiceState == LiveVoiceState.IDLE &&
+            !uiState.liveMuted &&
+            !uiState.isVoiceListening &&
+            uiState.speakingMessageId == null &&
+            crashAndWakeGuard.canRunVoice(context)
+        if (shouldArmInLive) {
+            crashAndWakeGuard.startHandsFreeWakeMonitor {
+                if (viewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE &&
+                    !viewModel.uiState.value.liveMuted
+                ) {
+                    voiceLoopController.bargeInAndListen()
+                }
+            }
+        } else if (!uiState.handsFreeWakeEnabled || uiState.liveMuted || uiState.isVoiceListening || uiState.speakingMessageId != null) {
+            crashAndWakeGuard.stopWakeMonitor()
         }
     }
 
@@ -351,7 +423,14 @@ private fun JarvishRootScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                JarvishServiceBridge.setAppInForeground(true)
                 viewModel.refreshPermissionsAsync(context)
+                viewModel.refreshClipboardSnippet(context)
+            } else if (event == Lifecycle.Event.ON_PAUSE) {
+                JarvishServiceBridge.setAppInForeground(false)
+                if (!JarvishServiceBridge.isCoreServiceRunning.value) {
+                    crashAndWakeGuard.stopWakeMonitor()
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -381,21 +460,31 @@ private fun JarvishRootScreen(
         }
     }
 
-    // Real Camera capture launcher
+    // Real Camera capture launcher (supports normal vision & instant OCR+Translate)
     val cameraCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { saved ->
         val uri = pendingCameraUri
+        val forOcrTranslate = pendingCameraForOcrTranslate
         if (saved && uri != null) {
-            viewModel.attachItem(
-                PendingAttachment(
-                    type = AttachmentType.CAMERA,
-                    label = cameraLabel,
-                    uri = uri.toString(),
-                ),
-            )
+            if (forOcrTranslate) {
+                viewModel.runOcrTranslateCapture(
+                    uriString = uri.toString(),
+                    label = ocrLabel,
+                    defaultTitle = defaultChatTitle,
+                )
+            } else {
+                viewModel.attachItem(
+                    PendingAttachment(
+                        type = AttachmentType.CAMERA,
+                        label = cameraLabel,
+                        uri = uri.toString(),
+                    ),
+                )
+            }
         }
         pendingCameraUri = null
+        pendingCameraForOcrTranslate = false
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -445,9 +534,8 @@ private fun JarvishRootScreen(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
-            // Start compliant MediaProjection + Microphone Foreground Service
+            // Start compliant MediaProjection Foreground Service ONLY while screen sharing is active
             JarvishScreenCaptureService.start(context, result.resultCode, resultData)
-            JarvishCoreService.start(context)
             viewModel.setLiveScreenShare(true)
 
             if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE) {
@@ -459,8 +547,12 @@ private fun JarvishRootScreen(
                 )
             }
 
-            // Start draggable glowing cyan floating orb over external apps
-            val overlayStarted = JarvishFloatingOverlayService.start(context)
+            // Start draggable glowing cyan floating orb over external apps (crash-guarded)
+            val overlayStarted = if (crashAndWakeGuard.hasOverlayPermission()) {
+                JarvishFloatingOverlayService.start(context)
+            } else {
+                false
+            }
             if (!overlayStarted) {
                 scope.launch {
                     val action = snackbarHostState.showSnackbar(
@@ -469,7 +561,7 @@ private fun JarvishRootScreen(
                         duration = SnackbarDuration.Long,
                     )
                     if (action == SnackbarResult.ActionPerformed) {
-                        SystemPermissionHelper.openOverlaySettings(context)
+                        crashAndWakeGuard.canLaunchFloatingOrb()
                     }
                 }
             } else {
@@ -478,6 +570,19 @@ private fun JarvishRootScreen(
         } else {
             viewModel.setLiveScreenShare(false)
             viewModel.showMessage(screenShareDeniedMsg)
+        }
+    }
+
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (!granted) {
+            viewModel.showMessage(contactsPermDeniedMsg)
+        }
+    }
+    LaunchedEffect(Unit) {
+        JarvishServiceBridge.onContactsPermissionRequested = {
+            contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
 
@@ -493,7 +598,8 @@ private fun JarvishRootScreen(
         pendingMicAction = null
     }
 
-    fun launchCameraFlow() {
+    fun launchCameraFlow(forOcrTranslate: Boolean = false) {
+        pendingCameraForOcrTranslate = forOcrTranslate
         val status = SystemPermissionHelper.checkAll(context)
         if (status.cameraGranted) {
             runCatching {
@@ -501,6 +607,7 @@ private fun JarvishRootScreen(
                 pendingCameraUri = uri
                 cameraCaptureLauncher.launch(uri)
             }.onFailure {
+                pendingCameraForOcrTranslate = false
                 viewModel.showMessage(cameraErrorMsg)
             }
         } else {
@@ -511,7 +618,12 @@ private fun JarvishRootScreen(
     fun launchScreenShareFlow() {
         val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         runCatching {
-            screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+            val captureIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else {
+                mpm.createScreenCaptureIntent()
+            }
+            screenShareLauncher.launch(captureIntent)
         }.onFailure {
             viewModel.showMessage(screenShareDeniedMsg)
         }
@@ -538,16 +650,16 @@ private fun JarvishRootScreen(
             viewModel.setVoiceListening(false)
             return
         }
-        val status = SystemPermissionHelper.checkAll(context)
         val start = {
             if (voiceLoopController.isRecognitionAvailable()) {
+                crashAndWakeGuard.stopWakeMonitor()
                 viewModel.setVoiceListening(true)
                 voiceLoopController.startSingleDictation(uiState.voiceLanguage.localeTag)
             } else {
                 viewModel.showMessage(voiceUnavailableMsg)
             }
         }
-        if (status.microphoneGranted) {
+        if (crashAndWakeGuard.canRunVoice(context)) {
             start()
         } else {
             pendingMicAction = start
@@ -556,25 +668,28 @@ private fun JarvishRootScreen(
     }
 
     fun launchLiveMode() {
+        crashAndWakeGuard.stopWakeMonitor()
         voiceLoopController.stopSingleDictation()
         viewModel.setVoiceListening(false)
+        // Instant Cloud Circle launch directly on screen (zero loading screen)
         viewModel.openOverlay(ActiveScreenOverlay.LIVE_MODE)
 
-        val status = SystemPermissionHelper.checkAll(context)
+        // Also show the free-draggable floating Cloud Circle bubble when overlay permission is granted
+        if (crashAndWakeGuard.hasOverlayPermission() && !JarvishServiceBridge.isOverlayVisible.value) {
+            JarvishFloatingOverlayService.start(context)
+        }
+
         val startLoop = {
-            JarvishCoreService.start(context)
             voiceLoopController.setMuted(false)
             voiceLoopController.startLiveSession(
                 languageTag = uiState.voiceLanguage.localeTag,
-                playWelcomeClip = true,
+                playWelcomeClip = false,
             )
         }
-        if (status.microphoneGranted) {
+        if (crashAndWakeGuard.canRunVoice(context)) {
             startLoop()
         } else {
             pendingMicAction = startLoop
-            // Still play welcome audio clip immediately while prompting for mic permission
-            jarvishTts.playClip(JarvishSoundClip.WELCOME)
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -625,13 +740,15 @@ private fun JarvishRootScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(JarvishBackground),
+                .background(JarvishHudColors.background),
         ) {
             Scaffold(
-                containerColor = JarvishBackground,
+                containerColor = JarvishHudColors.background,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 topBar = {
                     JarvishTopBar(
+                        isHudDarkMode = uiState.isHudDarkMode,
+                        onToggleTheme = viewModel::toggleHudDarkMode,
                         onMenuClick = {
                             scope.launch {
                                 drawerState.animateTo(
@@ -651,24 +768,16 @@ private fun JarvishRootScreen(
                         inputText = uiState.inputText,
                         pendingAttachment = uiState.pendingAttachment,
                         isListening = uiState.isVoiceListening,
+                        micLevel = uiState.liveMicLevel,
                         onInputChanged = viewModel::onInputChanged,
                         onAttachmentClick = { viewModel.openSheet(ActiveModalSheet.ATTACHMENTS) },
                         onRemoveAttachment = viewModel::clearPendingAttachment,
                         onMicClick = { toggleBottomBarVoiceInput() },
                         onLiveModeClick = { launchLiveMode() },
                         onSendClick = {
-                            // Silent text mode by default; auto-speaks only when enabled in Settings
+                            // Automatic dual mode: typing in text box = silent text reply only
                             viewModel.sendTextMessage(
                                 defaultTitle = defaultChatTitle,
-                                onAutoSpeakReply = { result, msgId ->
-                                    jarvishTts.setSpeakerEnabled(true)
-                                    viewModel.setSpeakingMessageId(msgId)
-                                    voiceLoopController.speakReply(
-                                        text = result.replyText,
-                                        localeTag = uiState.voiceLanguage.localeTag,
-                                        utteranceId = "msg_$msgId",
-                                    )
-                                },
                             )
                         },
                     )
@@ -678,10 +787,33 @@ private fun JarvishRootScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
-                        .background(JarvishBackground),
+                        .background(JarvishHudColors.background),
                 ) {
+                    JarvishTelemetryStrip(
+                        isListening = uiState.isVoiceListening,
+                    )
+                    SmartClipboardBanner(
+                        snippet = uiState.clipboardSnippet,
+                        onOpenLink = { snippet ->
+                            val url = snippet.extractedUrl
+                            if (url != null && JarvishClipboardHelper.openUrl(context, url)) {
+                                viewModel.dismissClipboardSnippet(snippet)
+                            } else {
+                                viewModel.showMessage(clipboardOpenFailedMsg)
+                            }
+                        },
+                        onSummarize = { snippet ->
+                            viewModel.summarizeClipboardSnippet(snippet, defaultChatTitle)
+                        },
+                        onSaveToMemory = { snippet ->
+                            viewModel.saveClipboardToMemory(snippet, clipboardSavedMsg)
+                        },
+                        onDismiss = viewModel::dismissClipboardSnippet,
+                    )
                     if (uiState.activeMessages.isEmpty()) {
                         JarvishEmptyHomeState(
+                            micLevel = uiState.liveMicLevel,
+                            isListening = uiState.isVoiceListening,
                             onCoreClick = { launchLiveMode() },
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -731,6 +863,10 @@ private fun JarvishRootScreen(
                     onFilesClick = {
                         viewModel.closeSheet()
                         filePickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onScanTranslateClick = {
+                        viewModel.closeSheet()
+                        launchCameraFlow(forOcrTranslate = true)
                     },
                     onCodeCanvasClick = {
                         viewModel.openOverlay(ActiveScreenOverlay.CODE_CANVAS)
@@ -784,6 +920,9 @@ private fun JarvishRootScreen(
                     },
                     onOpenOverlaySettings = {
                         SystemPermissionHelper.openOverlaySettings(context)
+                    },
+                    onOpenNotificationSettings = {
+                        SystemPermissionHelper.openNotificationListenerSettings(context)
                     },
                 )
             }
@@ -846,9 +985,9 @@ private fun JarvishRootScreen(
                         }
                     },
                     onCoreTap = {
-                        // Instant barge-in: tapping the star core stops TTS and listens immediately
-                        val status = SystemPermissionHelper.checkAll(context)
-                        if (status.microphoneGranted) {
+                        // Instant barge-in: tapping the star core stops TTS/wake monitor and listens immediately
+                        crashAndWakeGuard.stopWakeMonitor()
+                        if (crashAndWakeGuard.canRunVoice(context)) {
                             voiceLoopController.bargeInAndListen()
                         } else {
                             jarvishTts.stop()
@@ -875,8 +1014,8 @@ private fun JarvishRootScreen(
                         voiceLoopController.stopLoop()
                         if (uiState.liveScreenShareActive) {
                             JarvishScreenCaptureService.stop(context)
-                            JarvishFloatingOverlayService.stop(context)
                         }
+                        JarvishFloatingOverlayService.stop(context)
                         JarvishCoreService.stop(context)
                         viewModel.setLiveScreenShare(false)
                         viewModel.closeOverlay()
@@ -908,8 +1047,10 @@ private fun JarvishRootScreen(
                 exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
             ) {
                 SettingsOverlay(
+                    isHudDarkMode = uiState.isHudDarkMode,
                     voiceLanguage = uiState.voiceLanguage,
                     autoListenLoop = uiState.autoListenLoop,
+                    handsFreeWakeEnabled = uiState.handsFreeWakeEnabled,
                     voicePitch = uiState.voicePitch,
                     voiceSpeed = uiState.voiceSpeed,
                     speakInTextMode = uiState.speakInTextMode,
@@ -922,8 +1063,10 @@ private fun JarvishRootScreen(
                     serverStatusOk = uiState.serverStatusOk,
                     learnedSkills = uiState.learnedSkills,
                     macros = uiState.macros,
+                    onSelectHudDarkMode = viewModel::setHudDarkMode,
                     onSelectVoiceLanguage = viewModel::setVoiceLanguage,
                     onToggleAutoListen = viewModel::setAutoListenLoop,
+                    onToggleHandsFreeWake = viewModel::setHandsFreeWakeEnabled,
                     onPitchChange = viewModel::setVoicePitch,
                     onSpeedChange = viewModel::setVoiceSpeed,
                     onToggleSpeakInTextMode = viewModel::setSpeakInTextMode,
@@ -945,6 +1088,12 @@ private fun JarvishRootScreen(
                     onServerUrlChange = viewModel::setServerUrl,
                     onServerTokenChange = viewModel::setServerToken,
                     onTestServerConnection = viewModel::testServerConnection,
+                    windowsPcUrl = uiState.windowsPcUrl,
+                    isTestingPcLink = uiState.isTestingPcLink,
+                    pcLinkStatusMessage = uiState.pcLinkStatusMessage,
+                    pcLinkStatusOk = uiState.pcLinkStatusOk,
+                    onWindowsPcUrlChange = viewModel::setWindowsPcUrl,
+                    onTestPcLink = viewModel::testWindowsPcConnection,
                     onAddLearnedSkill = viewModel::addLearnedSkill,
                     onDeleteLearnedSkill = viewModel::deleteLearnedSkill,
                     onClearAllLearnedSkills = viewModel::clearAllLearnedSkills,
@@ -967,6 +1116,9 @@ private fun JarvishRootScreen(
                     },
                     onOpenBatterySettings = {
                         SystemPermissionHelper.openBatteryOptimizationSettings(context)
+                    },
+                    onOpenNotificationSettings = {
+                        SystemPermissionHelper.openNotificationListenerSettings(context)
                     },
                     onClearHistory = {
                         voiceLoopController.stopSpeakingOnly()

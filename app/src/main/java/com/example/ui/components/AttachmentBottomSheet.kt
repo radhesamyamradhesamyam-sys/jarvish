@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,8 +24,10 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PresentToAll
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -50,21 +53,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishSuccessGreen
-import com.example.ui.theme.JarvishSuccessGreenSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import com.example.util.DevicePermissionStatus
 
 /**
- * Screen 2: Home `+` Attachment Bottom Sheet.
- * Top row: 4 large circular gray cards (#F4F6F9) — Photos, Camera, Screen share, Files.
- * Below: Code & Canvas, Deep Research, and Device Control rows.
+ * Dual-theme frosted glassmorphic Home `+` Attachment Bottom Sheet with 1dp glowing cyan border.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,17 +67,19 @@ fun AttachmentBottomSheet(
     onCameraClick: () -> Unit,
     onScreenShareClick: () -> Unit,
     onFilesClick: () -> Unit,
+    onScanTranslateClick: () -> Unit,
     onCodeCanvasClick: () -> Unit,
     onDeepResearchClick: () -> Unit,
     onDeviceControlClick: () -> Unit,
 ) {
+    val palette = JarvishHudColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = JarvishBackground,
-        contentColor = JarvishTextPrimary,
+        containerColor = palette.surfaceElevated.copy(alpha = if (palette.isDark) 0.96f else 0.99f),
+        contentColor = palette.textPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         tonalElevation = 0.dp,
         dragHandle = { SheetDragHandle() },
@@ -92,11 +87,15 @@ fun AttachmentBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .border(
+                    width = 1.dp,
+                    color = palette.glassBorder,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                )
                 .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 26.dp),
         ) {
-            // Top row: 4 large rounded circular gray cards
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -133,7 +132,17 @@ fun AttachmentBottomSheet(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Clean Gemini-style action rows
+            SheetMenuRow(
+                icon = Icons.Outlined.Translate,
+                title = stringResource(R.string.action_scan_translate),
+                subtitle = stringResource(R.string.action_scan_translate_desc),
+                highlighted = true,
+                onClick = onScanTranslateClick,
+                tag = "sheet_scan_translate_button",
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             SheetMenuRow(
                 icon = Icons.Outlined.Code,
                 title = stringResource(R.string.action_code_canvas),
@@ -149,7 +158,7 @@ fun AttachmentBottomSheet(
                 icon = Icons.Outlined.AutoAwesome,
                 title = stringResource(R.string.action_deep_research),
                 subtitle = stringResource(R.string.action_deep_research_desc),
-                highlighted = true,
+                highlighted = false,
                 onClick = onDeepResearchClick,
                 tag = "sheet_deep_research_button",
             )
@@ -169,8 +178,7 @@ fun AttachmentBottomSheet(
 }
 
 /**
- * Screen 4: Compact Live Mode `+` Bottom Sheet with 3 large circular cards:
- * Camera, Screen share, and Photos.
+ * Compact Live Mode `+` Bottom Sheet with 3 circular frosted glass cards.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,13 +188,14 @@ fun LiveAttachmentBottomSheet(
     onScreenShareClick: () -> Unit,
     onPhotosClick: () -> Unit,
 ) {
+    val palette = JarvishHudColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = JarvishBackground,
-        contentColor = JarvishTextPrimary,
+        containerColor = palette.surfaceElevated.copy(alpha = if (palette.isDark) 0.96f else 0.99f),
+        contentColor = palette.textPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         tonalElevation = 0.dp,
         dragHandle = { SheetDragHandle() },
@@ -226,13 +235,14 @@ fun LiveAttachmentBottomSheet(
 
 @Composable
 private fun SheetDragHandle() {
+    val palette = JarvishHudColors
     Box(
         modifier = Modifier
             .padding(top = 12.dp, bottom = 18.dp)
             .width(38.dp)
             .height(4.dp)
             .clip(RoundedCornerShape(2.dp))
-            .background(Color(0xFFD1D5DB)),
+            .background(if (palette.isDark) palette.glassBorderStrong else Color(0xFFD1D5DB)),
     )
 }
 
@@ -244,10 +254,12 @@ private fun LargeCircularCard(
     tag: String,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
     Surface(
         shape = CircleShape,
-        color = JarvishSurfaceVariant,
+        color = palette.surfaceGlass,
+        border = BorderStroke(1.dp, palette.glassBorder),
         modifier = modifier
             .height(86.dp)
             .clip(CircleShape)
@@ -267,14 +279,14 @@ private fun LargeCircularCard(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = JarvishTextPrimary,
+                tint = if (palette.isDark) palette.accentCyan else palette.textPrimary,
                 modifier = Modifier.size(24.dp),
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -292,10 +304,12 @@ private fun SheetMenuRow(
     onClick: () -> Unit,
     tag: String,
 ) {
+    val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = if (highlighted) JarvishSurfaceVariant else Color.Transparent,
+        color = if (highlighted) palette.accentSoft else Color.Transparent,
+        border = if (highlighted) BorderStroke(1.dp, palette.glassBorder) else null,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -314,7 +328,7 @@ private fun SheetMenuRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (highlighted) JarvishActionBlue else JarvishTextPrimary,
+                tint = if (highlighted) palette.accentCyan else palette.textPrimary,
                 modifier = Modifier.size(24.dp),
             )
             Spacer(modifier = Modifier.width(18.dp))
@@ -322,13 +336,13 @@ private fun SheetMenuRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -344,14 +358,16 @@ fun DeviceControlBottomSheet(
     onDismiss: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
 ) {
+    val palette = JarvishHudColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = JarvishBackground,
-        contentColor = JarvishTextPrimary,
+        containerColor = palette.surfaceElevated.copy(alpha = if (palette.isDark) 0.96f else 0.99f),
+        contentColor = palette.textPrimary,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         tonalElevation = 0.dp,
         dragHandle = { SheetDragHandle() },
@@ -366,13 +382,13 @@ fun DeviceControlBottomSheet(
             Text(
                 text = stringResource(R.string.action_device_control),
                 style = MaterialTheme.typography.titleLarge,
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = stringResource(R.string.action_device_control_desc),
                 style = MaterialTheme.typography.bodyMedium,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
             )
             Spacer(modifier = Modifier.height(20.dp))
 
@@ -395,6 +411,17 @@ fun DeviceControlBottomSheet(
                 onToggle = { onOpenOverlaySettings() },
                 tag = "device_control_overlay_toggle",
             )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            PermissionToggleCard(
+                icon = Icons.Outlined.NotificationsActive,
+                title = stringResource(R.string.perm_notif_access_title),
+                description = stringResource(R.string.perm_notif_access_desc),
+                enabled = permissions.notificationAccessEnabled,
+                onToggle = { onOpenNotificationSettings() },
+                tag = "device_control_notif_access_toggle",
+            )
         }
     }
 }
@@ -408,11 +435,12 @@ private fun PermissionToggleCard(
     onToggle: () -> Unit,
     tag: String,
 ) {
+    val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = JarvishSurfaceVariant,
-        border = BorderStroke(1.dp, JarvishBorderLight),
+        color = palette.surfaceGlass,
+        border = BorderStroke(1.dp, palette.glassBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -432,13 +460,13 @@ private fun PermissionToggleCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(if (enabled) JarvishSuccessGreenSoft else JarvishBackground),
+                    .background(if (enabled) palette.successSoft else palette.surfaceElevated),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (enabled) JarvishSuccessGreen else JarvishTextSecondary,
+                    tint = if (enabled) palette.success else palette.textSecondary,
                     modifier = Modifier.size(22.dp),
                 )
             }
@@ -447,13 +475,13 @@ private fun PermissionToggleCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -464,10 +492,10 @@ private fun PermissionToggleCard(
                     onToggle()
                 },
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = JarvishBackground,
-                    checkedTrackColor = JarvishCyan,
-                    uncheckedThumbColor = JarvishBackground,
-                    uncheckedTrackColor = Color(0xFFD1D5DB),
+                    checkedThumbColor = if (palette.isDark) palette.background else Color.White,
+                    checkedTrackColor = palette.accentCyan,
+                    uncheckedThumbColor = Color.White,
+                    uncheckedTrackColor = if (palette.isDark) Color(0xFF334155) else Color(0xFFD1D5DB),
                     uncheckedBorderColor = Color.Transparent,
                 ),
             )

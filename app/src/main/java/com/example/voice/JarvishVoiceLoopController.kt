@@ -2,6 +2,8 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -36,6 +38,9 @@ class JarvishVoiceLoopController(
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private val callAudio = JarvishVoiceCallAudio(appContext)
 
     private var speechRecognizer: SpeechRecognizer? = null
     private val audioEnergyMonitor = UshaAudioEnergyMonitor()
@@ -47,6 +52,15 @@ class JarvishVoiceLoopController(
     private var isSingleDictationMode = false
     private var currentLanguageTag = "hi-IN"
     private var isDestroyed = false
+
+    // Beep suppression state for STREAM_NOTIFICATION and STREAM_SYSTEM
+    private var beepStreamsMuted = false
+    private var savedNotifVolume = -1
+    private var savedSystemVolume = -1
+    private var notifWasMuted = false
+    private var systemWasMuted = false
+
+    private val restoreBeepRunnable = Runnable { restoreSystemBeepStreams() }
 
     private val restartListeningRunnable = Runnable {
         if (!isDestroyed && isLoopActive && !isMuted && !tts.isSpeaking()) {
@@ -62,10 +76,26 @@ class JarvishVoiceLoopController(
                     mainHandler.removeCallbacks(restartListeningRunnable)
                     stopSpeechRecognizerOnly()
                     callbacks.onSpeakingStarted(utteranceId)
+                    // True full-duplex barge-in: monitor mic with hardware AEC + NoiseSuppressor
+                    // so real user speech stops TTS immediately without self-listening.
+                    if (isLoopActive && !isMuted) {
+                        callAudio.startBargeInMonitor(
+                            onAmplitudeChanged = { amp ->
+                                if (!isDestroyed) callbacks.onRmsLevelChanged((amp * 0.85f).coerceIn(0.12f, 1f))
+                            },
+                            onSpeechInterrupt = {
+                                if (!isDestroyed && isLoopActive && !isMuted) {
+                                    Log.i(TAG, "Barge-in speech detected — stopping TTS & capturing user")
+                                    bargeInAndListen()
+                                }
+                            },
+                        )
+                    }
                 }
 
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
+                    callAudio.stopBargeInMonitor()
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
                         scheduleRestartListening()
@@ -76,6 +106,7 @@ class JarvishVoiceLoopController(
 
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
+                    callAudio.stopBargeInMonitor()
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
                         scheduleRestartListening()
@@ -126,16 +157,19 @@ class JarvishVoiceLoopController(
      */
     fun startLiveSession(
         languageTag: String,
-        playWelcomeClip: Boolean = true,
+        playWelcomeClip: Boolean = false,
     ) {
         if (isDestroyed) return
         setLanguageTag(languageTag)
         isLoopActive = true
         isSingleDictationMode = false
         mainHandler.removeCallbacks(restartListeningRunnable)
+        // Enter zero-noise full-duplex HD voice call audio mode (AEC + NS + silence chimes)
+        tts.setVoiceCallMode(true)
+        callAudio.enterCallMode()
 
         if (playWelcomeClip) {
-            tts.playClip(JarvishSoundClip.WELCOME)
+            tts.playWelcomeOnce()
         } else if (!isMuted) {
             startSpeechRecognizerInternal()
         } else {
@@ -163,7 +197,10 @@ class JarvishVoiceLoopController(
     fun bargeInAndListen() {
         if (isDestroyed) return
         mainHandler.removeCallbacks(restartListeningRunnable)
+        callAudio.stopBargeInMonitor()
         tts.stop()
+        tts.setVoiceCallMode(true)
+        callAudio.enterCallMode()
         if (isLoopActive && !isMuted) {
             startSpeechRecognizerInternal()
         } else if (!isMuted) {
@@ -209,8 +246,11 @@ class JarvishVoiceLoopController(
         isLoopActive = false
         isSingleDictationMode = false
         mainHandler.removeCallbacks(restartListeningRunnable)
+        callAudio.stopBargeInMonitor()
         stopSpeechRecognizerOnly()
         tts.stop()
+        tts.setVoiceCallMode(false)
+        callAudio.exitCallMode()
         callbacks.onIdle()
     }
 
@@ -232,12 +272,15 @@ class JarvishVoiceLoopController(
             callbacks.onError("Speech recognition is not available on this device.")
             return
         }
+        callAudio.stopBargeInMonitor()
         stopSpeechRecognizerOnly()
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
         recognizer.setRecognitionListener(
             object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
+                    // Restore notification/system streams shortly after start chime window passes
+                    scheduleRestoreBeepStreams(delayMs = 180L)
                     callbacks.onListeningStarted()
                 }
 
@@ -255,6 +298,7 @@ class JarvishVoiceLoopController(
                 }
 
                 override fun onError(error: Int) {
+                    restoreSystemBeepStreams()
                     callbacks.onRmsLevelChanged(0f)
                     if (isDestroyed) return
                     val isNoMatchOrTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
@@ -323,13 +367,71 @@ class JarvishVoiceLoopController(
         }
 
         speechRecognizer = recognizer
+        // Silence the repeating "tdin-tdin" Android SpeechRecognizer listening chime
+        muteSystemBeepStreams()
         runCatching {
             recognizer.startListening(intent)
         }.onFailure { err ->
             Log.e(TAG, "Failed to start popup-free SpeechRecognizer", err)
+            restoreSystemBeepStreams()
             stopSpeechRecognizerOnly()
             callbacks.onError("Unable to start microphone listener.")
         }
+    }
+
+    private fun muteSystemBeepStreams() {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        val am = audioManager ?: return
+        if (beepStreamsMuted) return
+        beepStreamsMuted = true
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                notifWasMuted = am.isStreamMute(AudioManager.STREAM_NOTIFICATION)
+                systemWasMuted = am.isStreamMute(AudioManager.STREAM_SYSTEM)
+                if (!notifWasMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                }
+                if (!systemWasMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+                }
+            } else {
+                savedNotifVolume = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
+                savedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
+                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
+                am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
+            }
+        }
+    }
+
+    private fun scheduleRestoreBeepStreams(delayMs: Long) {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        mainHandler.postDelayed(restoreBeepRunnable, delayMs)
+    }
+
+    private fun restoreSystemBeepStreams() {
+        mainHandler.removeCallbacks(restoreBeepRunnable)
+        val am = audioManager ?: return
+        if (!beepStreamsMuted) return
+        beepStreamsMuted = false
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                if (!notifWasMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                }
+                if (!systemWasMuted) {
+                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+                }
+            } else {
+                if (savedNotifVolume >= 0) {
+                    am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
+                }
+                if (savedSystemVolume >= 0) {
+                    am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
+                }
+            }
+        }
+        savedNotifVolume = -1
+        savedSystemVolume = -1
     }
 
     private fun stopSpeechRecognizerOnly() {
@@ -339,6 +441,7 @@ class JarvishVoiceLoopController(
             runCatching { recognizer.destroy() }
         }
         speechRecognizer = null
+        restoreSystemBeepStreams()
     }
 
     /**
@@ -352,6 +455,9 @@ class JarvishVoiceLoopController(
         mainHandler.removeCallbacksAndMessages(null)
         bgExecutor.shutdownNow()
         stopSpeechRecognizerOnly()
+        restoreSystemBeepStreams()
+        tts.setVoiceCallMode(false)
+        callAudio.release()
         tts.shutdown()
     }
 

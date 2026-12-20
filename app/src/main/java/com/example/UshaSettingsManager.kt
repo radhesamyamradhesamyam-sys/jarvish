@@ -67,6 +67,30 @@ class UshaSettingsManager(context: Context) {
     fun getServerToken(): String =
         prefs.getString(KEY_SERVER_TOKEN, "") ?: ""
 
+    // 5b. Direct Windows PC Wi-Fi Link (e.g. 192.168.1.10:9090 or HTTPS tunnel)
+    fun setWindowsPcUrl(url: String) {
+        prefs.edit().putString(KEY_WINDOWS_PC_URL, url.trim()).apply()
+    }
+
+    fun getWindowsPcUrl(): String =
+        prefs.getString(KEY_WINDOWS_PC_URL, "") ?: ""
+
+    // 6. Dual-Theme Futuristic Glass Mode (Clean Pearl White vs Stark Obsidian HUD)
+    fun setHudDarkMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HUD_DARK_MODE, enabled).apply()
+    }
+
+    fun isHudDarkModeEnabled(): Boolean =
+        prefs.getBoolean(KEY_HUD_DARK_MODE, DEFAULT_HUD_DARK_MODE)
+
+    // 7. Hands-Free Voice Wake Detector (AudioRecord RMS spike monitor)
+    fun setHandsFreeWakeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HANDS_FREE_WAKE, enabled).apply()
+    }
+
+    fun isHandsFreeWakeEnabled(): Boolean =
+        prefs.getBoolean(KEY_HANDS_FREE_WAKE, DEFAULT_HANDS_FREE_WAKE)
+
     companion object {
         private const val PREF_NAME = "1usha_pro_settings"
         private const val KEY_LANGUAGE = "voice_language"          // "hi-IN" or "en-IN"
@@ -76,12 +100,17 @@ class UshaSettingsManager(context: Context) {
         private const val KEY_SPEAK_IN_TEXT_MODE = "speak_text_mode" // false by default
         private const val KEY_SERVER_URL = "companion_server_url"
         private const val KEY_SERVER_TOKEN = "companion_server_token"
+        private const val KEY_WINDOWS_PC_URL = "windows_pc_url"
+        private const val KEY_HUD_DARK_MODE = "hud_dark_mode"
+        private const val KEY_HANDS_FREE_WAKE = "hands_free_wake"
 
         const val DEFAULT_LANGUAGE = "hi-IN"
         const val DEFAULT_AUTO_LISTEN = true
-        const val DEFAULT_PITCH = 0.88f
-        const val DEFAULT_SPEED = 1.0f
+        const val DEFAULT_PITCH = 0.78f
+        const val DEFAULT_SPEED = 0.98f
         const val DEFAULT_SPEAK_IN_TEXT_MODE = false
+        const val DEFAULT_HUD_DARK_MODE = false
+        const val DEFAULT_HANDS_FREE_WAKE = true
 
         const val MIN_PITCH = 0.7f
         const val MAX_PITCH = 1.3f

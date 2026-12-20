@@ -111,6 +111,38 @@ object UshaSystemPermissions {
         }
     }
 
+    // 5. Check & Open Notification Listener Access (read WhatsApp/SMS & quick-reply)
+    @JvmStatic
+    fun isNotificationListenerEnabled(context: Context): Boolean {
+        val enabledListeners = Settings.Secure.getString(
+            context.contentResolver,
+            "enabled_notification_listeners",
+        ) ?: return false
+        val expectedComponent = ComponentName(
+            context.packageName,
+            com.example.services.JarvishNotificationService::class.java.name,
+        )
+        val fullName = expectedComponent.flattenToString()
+        val shortName = expectedComponent.flattenToShortString()
+        return enabledListeners.split(':').any { entry ->
+            entry.equals(fullName, ignoreCase = true) ||
+                entry.equals(shortName, ignoreCase = true) ||
+                entry.startsWith("${context.packageName}/")
+        }
+    }
+
+    @JvmStatic
+    fun openNotificationListenerSettings(context: Context) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        launchSafely(
+            context = context,
+            primary = intent,
+            fallback = appDetailsIntent(context),
+        )
+    }
+
     @JvmStatic
     fun fadeTransitionOptions(context: Context): Bundle? = runCatching {
         ActivityOptions.makeCustomAnimation(

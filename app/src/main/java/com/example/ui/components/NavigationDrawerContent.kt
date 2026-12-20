@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -47,14 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.ConversationEntity
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextMuted
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -71,12 +66,20 @@ fun JarvishDrawerContent(
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
+
     ModalDrawerSheet(
-        drawerContainerColor = JarvishBackground,
-        drawerContentColor = JarvishTextPrimary,
+        drawerContainerColor = palette.surfaceElevated.copy(alpha = if (palette.isDark) 0.94f else 0.98f),
+        drawerContentColor = palette.textPrimary,
         drawerTonalElevation = 0.dp,
-        modifier = modifier.width(304.dp),
+        modifier = modifier
+            .width(304.dp)
+            .border(
+                width = 1.dp,
+                color = palette.glassBorder,
+                shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+            ),
     ) {
         Column(
             modifier = Modifier
@@ -85,10 +88,11 @@ fun JarvishDrawerContent(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
-            // Search Bar
+            // Search Bar (frosted glass card)
             Surface(
                 shape = RoundedCornerShape(24.dp),
-                color = JarvishSurfaceVariant,
+                color = palette.surfaceGlass,
+                border = BorderStroke(1.dp, palette.glassBorder),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -100,7 +104,7 @@ fun JarvishDrawerContent(
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = JarvishTextSecondary,
+                        tint = palette.accentCyan,
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -114,7 +118,7 @@ fun JarvishDrawerContent(
                             Text(
                                 text = stringResource(R.string.drawer_search_placeholder),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = JarvishTextSecondary,
+                                color = palette.textSecondary,
                                 maxLines = 1,
                             )
                         }
@@ -123,9 +127,9 @@ fun JarvishDrawerContent(
                             onValueChange = onSearchQueryChanged,
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = JarvishTextPrimary,
+                                color = palette.textPrimary,
                             ),
-                            cursorBrush = SolidColor(JarvishActionBlue),
+                            cursorBrush = SolidColor(palette.accentCyan),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("drawer_search_input"),
@@ -139,7 +143,7 @@ fun JarvishDrawerContent(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.action_close),
-                                tint = JarvishTextSecondary,
+                                tint = palette.textSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -152,8 +156,8 @@ fun JarvishDrawerContent(
             // New Chat button
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = JarvishSurfaceVariant,
-                border = BorderStroke(1.dp, JarvishBorderLight),
+                color = palette.surfaceGlass,
+                border = BorderStroke(1.dp, palette.glassBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
@@ -172,14 +176,14 @@ fun JarvishDrawerContent(
                     Icon(
                         imageVector = Icons.Outlined.EditNote,
                         contentDescription = null,
-                        tint = JarvishActionBlue,
+                        tint = palette.accentCyan,
                         modifier = Modifier.size(22.dp),
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = stringResource(R.string.drawer_new_chat),
                         style = MaterialTheme.typography.labelLarge,
-                        color = JarvishTextPrimary,
+                        color = palette.textPrimary,
                     )
                 }
             }
@@ -189,7 +193,7 @@ fun JarvishDrawerContent(
             Text(
                 text = stringResource(R.string.drawer_recent_label),
                 style = MaterialTheme.typography.labelMedium,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
 
@@ -208,7 +212,7 @@ fun JarvishDrawerContent(
                         Icon(
                             imageVector = Icons.Outlined.ChatBubbleOutline,
                             contentDescription = null,
-                            tint = JarvishTextMuted,
+                            tint = palette.textMuted,
                             modifier = Modifier.size(28.dp),
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -221,7 +225,7 @@ fun JarvishDrawerContent(
                                 },
                             ),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = JarvishTextMuted,
+                            color = palette.textMuted,
                         )
                     }
                 }
@@ -239,7 +243,12 @@ fun JarvishDrawerContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
-                                    if (isSelected) JarvishCyanSoft.copy(alpha = 0.72f) else JarvishBackground,
+                                    if (isSelected) palette.accentSoft else Color.Transparent,
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) palette.glassBorder else Color.Transparent,
+                                    shape = RoundedCornerShape(14.dp),
                                 )
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -257,7 +266,7 @@ fun JarvishDrawerContent(
                                 Text(
                                     text = conversation.title,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = JarvishTextPrimary,
+                                    color = palette.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -265,7 +274,7 @@ fun JarvishDrawerContent(
                                 Text(
                                     text = formatRelativeDate(conversation.updatedAt),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = JarvishTextMuted,
+                                    color = palette.textMuted,
                                 )
                             }
                             IconButton(
@@ -278,7 +287,7 @@ fun JarvishDrawerContent(
                                 Icon(
                                     imageVector = Icons.Outlined.DeleteOutline,
                                     contentDescription = stringResource(R.string.drawer_delete_chat),
-                                    tint = JarvishTextMuted,
+                                    tint = palette.textMuted,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -287,7 +296,7 @@ fun JarvishDrawerContent(
                 }
             }
 
-            HorizontalDivider(color = JarvishBorderLight, modifier = Modifier.padding(vertical = 8.dp))
+            HorizontalDivider(color = palette.divider, modifier = Modifier.padding(vertical = 8.dp))
 
             // Bottom Settings row
             Row(
@@ -305,14 +314,14 @@ fun JarvishDrawerContent(
                 Icon(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = stringResource(R.string.drawer_settings),
-                    tint = JarvishTextPrimary,
+                    tint = palette.accentCyan,
                     modifier = Modifier.size(22.dp),
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = stringResource(R.string.drawer_settings),
                     style = MaterialTheme.typography.labelLarge,
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
             }
         }

@@ -5,6 +5,7 @@ import com.example.automation.JarvishMacro
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
 import com.example.data.local.VoiceLanguage
+import com.example.util.ClipboardSnippet
 import com.example.util.DevicePermissionStatus
 
 enum class LiveVoiceState {
@@ -17,6 +18,7 @@ enum class LiveVoiceState {
 enum class AttachmentType(val storageKey: String) {
     PHOTO("photo"),
     CAMERA("camera"),
+    OCR_TRANSLATE("ocr_translate"),
     FILE("file"),
     CANVAS("canvas"),
     SCREEN("screen"),
@@ -72,16 +74,23 @@ data class JarvishUiState(
     val speakingMessageId: Long? = null,
     val isProcessingReply: Boolean = false,
     val autoListenLoop: Boolean = true,
-    val voicePitch: Float = 0.88f,
-    val voiceSpeed: Float = 1.0f,
+    val voicePitch: Float = 0.78f,
+    val voiceSpeed: Float = 0.98f,
     val speakInTextMode: Boolean = false,
     val serverUrl: String = "",
     val serverToken: String = "",
     val isTestingServer: Boolean = false,
     val serverStatusMessage: String? = null,
     val serverStatusOk: Boolean = false,
+    val windowsPcUrl: String = "",
+    val isTestingPcLink: Boolean = false,
+    val pcLinkStatusMessage: String? = null,
+    val pcLinkStatusOk: Boolean = false,
     val learnedSkills: List<LearnedSkill> = emptyList(),
     val macros: List<JarvishMacro> = emptyList(),
+    val isHudDarkMode: Boolean = false,
+    val handsFreeWakeEnabled: Boolean = true,
+    val clipboardSnippet: ClipboardSnippet? = null,
     val statusBannerMessage: String? = null,
 ) {
     val filteredConversations: List<ConversationEntity>

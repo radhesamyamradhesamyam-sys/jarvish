@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Hearing
 import androidx.compose.material.icons.outlined.Loop
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material3.Button
@@ -45,23 +46,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.UshaSettingsManager
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import java.util.Locale
 
 @Composable
 fun VoiceTuningSection(
     autoListenLoop: Boolean,
+    handsFreeWakeEnabled: Boolean,
     voicePitch: Float,
     voiceSpeed: Float,
     speakInTextMode: Boolean,
     onToggleAutoListen: (Boolean) -> Unit,
+    onToggleHandsFreeWake: (Boolean) -> Unit,
     onPitchChange: (Float) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onToggleSpeakInTextMode: (Boolean) -> Unit,
@@ -70,6 +66,7 @@ fun VoiceTuningSection(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -77,13 +74,13 @@ fun VoiceTuningSection(
         Text(
             text = stringResource(R.string.settings_tuning_section),
             style = MaterialTheme.typography.labelLarge,
-            color = JarvishTextSecondary,
+            color = palette.textSecondary,
         )
 
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = JarvishSurfaceVariant,
-            border = BorderStroke(1.dp, JarvishBorderLight),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("settings_voice_tuning_card"),
@@ -99,7 +96,21 @@ fun VoiceTuningSection(
                 )
 
                 HorizontalDivider(
-                    color = JarvishBorderLight,
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                )
+
+                TuningSwitchRow(
+                    icon = Icons.Outlined.Hearing,
+                    title = stringResource(R.string.settings_hands_free_wake_title),
+                    subtitle = stringResource(R.string.settings_hands_free_wake_desc),
+                    checked = handsFreeWakeEnabled,
+                    onCheckedChange = onToggleHandsFreeWake,
+                    tag = "settings_switch_hands_free_wake",
+                )
+
+                HorizontalDivider(
+                    color = palette.divider,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
 
@@ -113,7 +124,7 @@ fun VoiceTuningSection(
                 )
 
                 HorizontalDivider(
-                    color = JarvishBorderLight,
+                    color = palette.divider,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
 
@@ -134,7 +145,7 @@ fun VoiceTuningSection(
                 )
 
                 HorizontalDivider(
-                    color = JarvishBorderLight,
+                    color = palette.divider,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
 
@@ -157,14 +168,14 @@ fun VoiceTuningSection(
                         Icon(
                             imageVector = Icons.Rounded.RestartAlt,
                             contentDescription = null,
-                            tint = JarvishTextSecondary,
+                            tint = palette.textSecondary,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.settings_reset_voice),
                             style = MaterialTheme.typography.labelLarge,
-                            color = JarvishTextSecondary,
+                            color = palette.textSecondary,
                         )
                     }
 
@@ -175,8 +186,8 @@ fun VoiceTuningSection(
                         },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = JarvishActionBlue,
-                            contentColor = JarvishBackground,
+                            containerColor = palette.accentCyan,
+                            contentColor = palette.background,
                         ),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -209,6 +220,7 @@ private fun TuningSwitchRow(
     tag: String,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -224,13 +236,13 @@ private fun TuningSwitchRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(if (checked) JarvishCyanSoft else JarvishBackground),
+                .background(if (checked) palette.accentSoft else palette.background),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (checked) JarvishActionBlue else JarvishTextSecondary,
+                tint = if (checked) palette.accentCyan else palette.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -239,13 +251,13 @@ private fun TuningSwitchRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
@@ -256,11 +268,11 @@ private fun TuningSwitchRow(
                 onCheckedChange(it)
             },
             colors = SwitchDefaults.colors(
-                checkedThumbColor = JarvishBackground,
-                checkedTrackColor = JarvishActionBlue,
-                uncheckedThumbColor = JarvishTextSecondary,
-                uncheckedTrackColor = JarvishBackground,
-                uncheckedBorderColor = JarvishBorderLight,
+                checkedThumbColor = palette.background,
+                checkedTrackColor = palette.accentCyan,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.background,
+                uncheckedBorderColor = palette.glassBorder,
             ),
         )
     }
@@ -274,6 +286,7 @@ private fun TuningSliderRow(
     onValueChange: (Float) -> Unit,
     tag: String,
 ) {
+    val palette = JarvishHudColors
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -287,16 +300,16 @@ private fun TuningSliderRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.titleSmall,
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
             )
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = JarvishCyanSoft,
+                color = palette.accentSoft,
             ) {
                 Text(
                     text = String.format(Locale.US, "%.2fx", value),
                     style = MaterialTheme.typography.labelSmall,
-                    color = JarvishActionBlue,
+                    color = palette.accentCyan,
                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                 )
             }
@@ -306,9 +319,9 @@ private fun TuningSliderRow(
             onValueChange = onValueChange,
             valueRange = valueRange,
             colors = SliderDefaults.colors(
-                thumbColor = JarvishActionBlue,
-                activeTrackColor = JarvishCyan,
-                inactiveTrackColor = JarvishBorderLight,
+                thumbColor = palette.accentCyan,
+                activeTrackColor = palette.accentCyan,
+                inactiveTrackColor = palette.divider,
             ),
             modifier = Modifier
                 .fillMaxWidth()

@@ -3,13 +3,14 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,37 +67,36 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.local.VoiceLanguage
+import com.example.services.JarvishCloudOrbView
+import com.example.ui.components.JarvishEqualizerBars
+import com.example.ui.components.JarvishTelemetryStrip
 import com.example.ui.state.LiveVoiceState
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 
 /**
- * Screen 3: Full-Screen Gemini-inspired Jarvish Live Mode.
- * - Top bar: `=` icon left, caption/screen toggle, Speaker toggle, and `...` menu right.
- * - Center: Animated glowing cyan-blue Jarvish 4-point holographic star core above "Ask away, Sir!".
- * - Bottom: Floating white pill bar surrounded by a soft pulsing cyan-blue outer aura glow,
- *   containing `+`, Screen-share, "Ask Jarvish..." quick prompt, Mic toggle, and `X` close button.
+ * Full-Screen Futuristic HUD Live Mode:
+ * - Supports both Clean Pearl White (#FFFFFF) and Stark Obsidian HUD (#060B14).
+ * - Centerpiece: Rotating multi-layered JarvishHudCore with glowing "J.A.R.V.I.S.H" typography
+ *   that pulses dynamically with live microphone RMS amplitude.
+ * - Bottom: Glowing 28dp neon-bordered floating pill bar with `+`, Screen Share, quick prompt,
+ *   real-time equalizer bars when listening, Mic toggle, and `X` close button.
  */
 @Composable
 fun LiveModeOverlay(
@@ -122,6 +121,7 @@ fun LiveModeOverlay(
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onEndCall)
+    val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
     var captionsEnabled by remember { mutableStateOf(true) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -132,36 +132,34 @@ fun LiveModeOverlay(
         initialValue = 0.85f,
         targetValue = 1.15f,
         animationSpec = infiniteRepeatable(
-            animation = tween(2400, easing = FastOutSlowInEasing),
+            animation = tween(2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "ambient_pulse",
     )
 
-    val centerHeadline = when {
-        voiceState == LiveVoiceState.LISTENING -> stringResource(R.string.live_state_listening)
-        voiceState == LiveVoiceState.THINKING -> stringResource(R.string.live_state_thinking)
-        voiceState == LiveVoiceState.SPEAKING -> stringResource(R.string.live_state_speaking)
-        else -> stringResource(R.string.live_ask_away)
+    val centerHeadline = when (voiceState) {
+        LiveVoiceState.LISTENING -> stringResource(R.string.live_state_listening)
+        LiveVoiceState.THINKING -> stringResource(R.string.live_state_thinking)
+        LiveVoiceState.SPEAKING -> stringResource(R.string.live_state_speaking)
+        LiveVoiceState.IDLE -> stringResource(R.string.live_ask_away)
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(JarvishBackground)
+            .background(palette.background)
             .drawWithCache {
                 val bottomGlowBrush = Brush.verticalGradient(
                     colorStops = arrayOf(
                         0.0f to Color.Transparent,
-                        0.52f to Color.Transparent,
-                        0.78f to JarvishCyan.copy(alpha = 0.08f),
-                        0.92f to JarvishActionBlue.copy(alpha = 0.16f),
-                        1.0f to JarvishCyan.copy(alpha = 0.24f),
+                        0.48f to Color.Transparent,
+                        0.78f to palette.accentCyan.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
+                        0.92f to palette.accentBlue.copy(alpha = if (palette.isDark) 0.18f else 0.15f),
+                        1.0f to palette.accentCyan.copy(alpha = if (palette.isDark) 0.28f else 0.22f),
                     ),
                 )
-                onDrawBehind {
-                    drawRect(brush = bottomGlowBrush)
-                }
+                onDrawBehind { drawRect(brush = bottomGlowBrush) }
             },
     ) {
         Column(
@@ -173,7 +171,7 @@ fun LiveModeOverlay(
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Minimal Top Bar: `=` left, Caption toggle + Speaker + `...` right
+            // Minimal Top Bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -186,7 +184,7 @@ fun LiveModeOverlay(
                     },
                     modifier = Modifier.testTag("live_menu_button"),
                 ) {
-                    TwoBarMenuGlyph(color = JarvishTextPrimary)
+                    TwoBarMenuGlyph(color = palette.textPrimary)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,7 +202,7 @@ fun LiveModeOverlay(
                                 Icons.Outlined.ClosedCaptionDisabled
                             },
                             contentDescription = stringResource(R.string.cd_live_captions),
-                            tint = if (captionsEnabled) JarvishTextPrimary else JarvishTextSecondary,
+                            tint = if (captionsEnabled) palette.accentCyan else palette.textSecondary,
                             modifier = Modifier.size(23.dp),
                         )
                     }
@@ -223,7 +221,7 @@ fun LiveModeOverlay(
                                 Icons.AutoMirrored.Rounded.VolumeOff
                             },
                             contentDescription = stringResource(R.string.cd_live_speaker),
-                            tint = if (speakerOn) JarvishTextPrimary else JarvishTextSecondary,
+                            tint = if (speakerOn) palette.textPrimary else palette.textSecondary,
                             modifier = Modifier.size(23.dp),
                         )
                     }
@@ -239,7 +237,7 @@ fun LiveModeOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.MoreHoriz,
                                 contentDescription = stringResource(R.string.cd_live_more),
-                                tint = JarvishTextPrimary,
+                                tint = palette.textPrimary,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
@@ -247,24 +245,39 @@ fun LiveModeOverlay(
                         DropdownMenu(
                             expanded = showOverflowMenu,
                             onDismissRequest = { showOverflowMenu = false },
-                            containerColor = JarvishBackground,
+                            containerColor = palette.surfaceElevated,
                         ) {
                             DropdownMenuItem(
-                                text = { Text("${stringResource(R.string.live_menu_toggle_language)} (${voiceLanguage.localeTag})") },
+                                text = {
+                                    Text(
+                                        "${stringResource(R.string.live_menu_toggle_language)} (${voiceLanguage.localeTag})",
+                                        color = palette.textPrimary,
+                                    )
+                                },
                                 onClick = {
                                     showOverflowMenu = false
                                     onToggleLanguage()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.live_menu_device_control)) },
+                                text = {
+                                    Text(
+                                        stringResource(R.string.live_menu_device_control),
+                                        color = palette.textPrimary,
+                                    )
+                                },
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenDeviceControl()
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text(stringResource(R.string.live_menu_settings)) },
+                                text = {
+                                    Text(
+                                        stringResource(R.string.live_menu_settings),
+                                        color = palette.textPrimary,
+                                    )
+                                },
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenSettings()
@@ -275,22 +288,29 @@ fun LiveModeOverlay(
                 }
             }
 
-            // Status Badges (only when active)
+            // Minimal Live Telemetry Strip
+            JarvishTelemetryStrip(
+                isListening = voiceState == LiveVoiceState.LISTENING && !muted,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+
+            // Active status pills
             if (screenShareActive || muted) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 8.dp),
                 ) {
                     if (screenShareActive) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = JarvishCyanSoft,
+                            color = palette.accentSoft,
+                            border = BorderStroke(1.dp, palette.glassBorder),
                         ) {
                             Text(
                                 text = stringResource(R.string.live_screen_share_on),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvishActionBlue,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.accentCyan,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
@@ -298,12 +318,13 @@ fun LiveModeOverlay(
                     if (muted) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = JarvishEndRed.copy(alpha = 0.12f),
+                            color = palette.dangerSoft,
+                            border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.4f)),
                         ) {
                             Text(
                                 text = stringResource(R.string.live_muted_badge),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = JarvishEndRed,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = palette.danger,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
@@ -311,7 +332,7 @@ fun LiveModeOverlay(
                 }
             }
 
-            // Center: Glowing Holographic Star Core above "Ask away, Sir!"
+            // Center: Multi-layered Futuristic J.A.R.V.I.S.H HUD Core Reactor Ring
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -320,12 +341,25 @@ fun LiveModeOverlay(
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.padding(bottom = 24.dp),
+                    modifier = Modifier.padding(bottom = 16.dp),
                 ) {
+                    val smoothedRms by animateFloatAsState(
+                        targetValue = when {
+                            muted -> 0f
+                            voiceState == LiveVoiceState.SPEAKING -> maxOf(micLevel, 0.34f)
+                            voiceState == LiveVoiceState.THINKING -> 0.22f
+                            voiceState == LiveVoiceState.LISTENING -> micLevel
+                            else -> 0f
+                        },
+                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 260f),
+                        label = "cloud_orb_rms",
+                    )
+                    val orbScale = 1f + (smoothedRms * 0.14f)
+                    val haloScale = (1.06f + smoothedRms * 0.26f) * (0.97f + 0.03f * ambientPulse)
+
                     Box(
                         modifier = Modifier
-                            .size(96.dp)
-                            .clip(CircleShape)
+                            .size(268.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -337,10 +371,49 @@ fun LiveModeOverlay(
                             .testTag("live_core_button"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        JarvishStarCore(
-                            voiceState = voiceState,
-                            micLevel = micLevel,
-                            modifier = Modifier.size(84.dp),
+                        // Expanding smooth white-blue-cyan wave halo reacting to live RMS amplitude
+                        Box(
+                            modifier = Modifier
+                                .size(226.dp)
+                                .graphicsLayer {
+                                    scaleX = haloScale
+                                    scaleY = haloScale
+                                }
+                                .drawWithCache {
+                                    val waveBrush = Brush.radialGradient(
+                                        colors = listOf(
+                                            palette.accentCyan.copy(alpha = if (muted) 0.12f else 0.34f),
+                                            palette.accentBlue.copy(alpha = if (muted) 0.06f else 0.20f),
+                                            Color.Transparent,
+                                        ),
+                                    )
+                                    onDrawBehind {
+                                        drawCircle(brush = waveBrush)
+                                    }
+                                },
+                        )
+
+                        // Instant rotating frosted white-blue-cyan Cloud Circle Orb
+                        AndroidView(
+                            factory = { ctx ->
+                                JarvishCloudOrbView(ctx).apply {
+                                    contentDescription = ctx.getString(R.string.cd_jarvish_core)
+                                    isMuted = muted
+                                    isScreenSharing = screenShareActive
+                                    setVoiceAmplitude(smoothedRms)
+                                }
+                            },
+                            update = { view ->
+                                view.isMuted = muted
+                                view.isScreenSharing = screenShareActive
+                                view.setVoiceAmplitude(smoothedRms)
+                            },
+                            modifier = Modifier
+                                .size(214.dp)
+                                .graphicsLayer {
+                                    scaleX = orbScale
+                                    scaleY = orbScale
+                                },
                         )
                     }
 
@@ -349,78 +422,84 @@ fun LiveModeOverlay(
                     Text(
                         text = centerHeadline,
                         style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.Normal,
-                            letterSpacing = (-0.5).sp,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = if (palette.isDark) 0.8.sp else (-0.4).sp,
                         ),
-                        color = JarvishTextPrimary,
+                        color = palette.textPrimary,
                         textAlign = TextAlign.Center,
                     )
 
                     if (captionsEnabled && transcript.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = transcript,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = JarvishTextSecondary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = palette.surfaceGlass,
+                            border = BorderStroke(1.dp, palette.glassBorder),
                             modifier = Modifier
-                                .widthIn(max = 320.dp)
-                                .padding(horizontal = 16.dp),
-                        )
+                                .widthIn(max = 340.dp)
+                                .padding(horizontal = 12.dp),
+                        ) {
+                            Text(
+                                text = transcript,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary,
+                                textAlign = TextAlign.Center,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Bottom Floating Glowing Pill Bar: `+`, Screen-share, "Ask Jarvish...", Mic, `X`
+            // Bottom Floating Neon-Bordered Glass Pill Bar
             val auraAlpha by animateFloatAsState(
                 targetValue = when (voiceState) {
-                    LiveVoiceState.LISTENING -> 0.56f
-                    LiveVoiceState.SPEAKING -> 0.52f
-                    LiveVoiceState.THINKING -> 0.44f
-                    LiveVoiceState.IDLE -> 0.34f
+                    LiveVoiceState.LISTENING -> 0.62f
+                    LiveVoiceState.SPEAKING -> 0.54f
+                    LiveVoiceState.THINKING -> 0.48f
+                    LiveVoiceState.IDLE -> if (palette.isDark) 0.42f else 0.28f
                 },
                 animationSpec = tween(260),
                 label = "pill_aura_alpha",
             )
-            val auraScale = (auraAlpha * ambientPulse).coerceIn(0.20f, 0.72f)
+            val auraScale = (auraAlpha * ambientPulse).coerceIn(0.20f, 0.78f)
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 460.dp)
-                    .padding(horizontal = 10.dp, vertical = 14.dp),
+                    .widthIn(max = 480.dp)
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                // Soft outer cyan-blue ambient aura glow behind the floating pill
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .drawWithCache {
                             val outerGlow = Brush.horizontalGradient(
                                 colors = listOf(
-                                    JarvishCyan.copy(alpha = 0.75f),
-                                    JarvishActionBlue.copy(alpha = 0.85f),
-                                    JarvishCyan.copy(alpha = 0.75f),
+                                    palette.accentCyan.copy(alpha = 0.85f),
+                                    palette.accentBlue.copy(alpha = 0.90f),
+                                    palette.accentCyan.copy(alpha = 0.85f),
                                 ),
                             )
-                            val radius = 34.dp.toPx()
-                            val expandOuter = 14.dp.toPx()
-                            val expandInner = 6.dp.toPx()
+                            val radius = 28.dp.toPx()
+                            val expandOuter = 12.dp.toPx()
+                            val expandInner = 5.dp.toPx()
                             onDrawBehind {
                                 drawRoundRect(
                                     brush = outerGlow,
-                                    topLeft = Offset(-expandOuter, -expandOuter * 0.65f),
-                                    size = Size(size.width + expandOuter * 2f, size.height + expandOuter * 1.55f),
+                                    topLeft = Offset(-expandOuter, -expandOuter * 0.6f),
+                                    size = Size(size.width + expandOuter * 2f, size.height + expandOuter * 1.4f),
                                     cornerRadius = CornerRadius(radius + expandOuter, radius + expandOuter),
-                                    alpha = auraScale * 0.38f,
+                                    alpha = auraScale * 0.36f,
                                 )
                                 drawRoundRect(
                                     brush = outerGlow,
-                                    topLeft = Offset(-expandInner, -expandInner * 0.45f),
-                                    size = Size(size.width + expandInner * 2f, size.height + expandInner * 1.35f),
+                                    topLeft = Offset(-expandInner, -expandInner * 0.4f),
+                                    size = Size(size.width + expandInner * 2f, size.height + expandInner * 1.2f),
                                     cornerRadius = CornerRadius(radius + expandInner, radius + expandInner),
                                     alpha = auraScale * 0.65f,
                                 )
@@ -429,8 +508,9 @@ fun LiveModeOverlay(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(34.dp),
-                    color = JarvishBackground.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(28.dp),
+                    color = palette.surfacePill,
+                    border = BorderStroke(1.dp, palette.glassBorderStrong.copy(alpha = 0.6f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -439,7 +519,6 @@ fun LiveModeOverlay(
                             .padding(horizontal = 6.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // 1. `+` Button (opens Live compact 3-card sheet)
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -450,14 +529,13 @@ fun LiveModeOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = stringResource(R.string.cd_live_add),
-                                tint = JarvishTextPrimary,
+                                tint = palette.textPrimary,
                                 modifier = Modifier.size(24.dp),
                             )
                         }
 
-                        // 2. Screen-share toggle button
                         val screenTint by animateColorAsState(
-                            targetValue = if (screenShareActive) JarvishActionBlue else JarvishTextPrimary,
+                            targetValue = if (screenShareActive) palette.accentCyan else palette.textPrimary,
                             label = "live_screen_tint",
                         )
                         IconButton(
@@ -479,7 +557,6 @@ fun LiveModeOverlay(
                             )
                         }
 
-                        // 3. "Ask Jarvish..." quick prompt area
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -490,7 +567,7 @@ fun LiveModeOverlay(
                                 Text(
                                     text = stringResource(R.string.input_placeholder),
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = JarvishTextSecondary,
+                                    color = palette.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -499,10 +576,10 @@ fun LiveModeOverlay(
                                 value = quickPromptText,
                                 onValueChange = { quickPromptText = it },
                                 textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                    color = JarvishTextPrimary,
+                                    color = palette.textPrimary,
                                 ),
                                 singleLine = true,
-                                cursorBrush = SolidColor(JarvishActionBlue),
+                                cursorBrush = SolidColor(palette.accentCyan),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                 keyboardActions = KeyboardActions(
                                     onSend = {
@@ -519,9 +596,16 @@ fun LiveModeOverlay(
                             )
                         }
 
-                        // 4. Mic toggle button
+                        if (!muted && (voiceState == LiveVoiceState.LISTENING || voiceState == LiveVoiceState.SPEAKING)) {
+                            JarvishEqualizerBars(
+                                micLevel = micLevel,
+                                color = palette.accentCyan,
+                                modifier = Modifier.padding(end = 2.dp),
+                            )
+                        }
+
                         val micTint by animateColorAsState(
-                            targetValue = if (muted) JarvishEndRed else JarvishTextPrimary,
+                            targetValue = if (muted) palette.danger else palette.accentCyan,
                             label = "live_mic_tint",
                         )
                         IconButton(
@@ -539,7 +623,6 @@ fun LiveModeOverlay(
                             )
                         }
 
-                        // 5. `X` Close Live Mode button
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -550,7 +633,7 @@ fun LiveModeOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = stringResource(R.string.cd_live_end),
-                                tint = JarvishTextPrimary,
+                                tint = palette.textPrimary,
                                 modifier = Modifier.size(23.dp),
                             )
                         }
@@ -562,7 +645,7 @@ fun LiveModeOverlay(
 }
 
 /**
- * Minimal two-line `=` menu icon matching the Gemini-inspired top bar.
+ * Minimal two-line `=` menu icon matching the minimalist top bar.
  */
 @Composable
 fun TwoBarMenuGlyph(
@@ -580,108 +663,14 @@ fun TwoBarMenuGlyph(
             start = Offset(startX, topY),
             end = Offset(endX, topY),
             strokeWidth = stroke,
-            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            cap = StrokeCap.Round,
         )
         drawLine(
             color = color,
             start = Offset(startX, botY),
             end = Offset(endX, botY),
             strokeWidth = stroke,
-            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            cap = StrokeCap.Round,
         )
     }
-}
-
-/**
- * Animated glowing cyan-blue 4-point holographic star core for Live Mode.
- * Hardware-accelerated via `graphicsLayer` and cached brushes for 120fps fluidity.
- */
-@Composable
-private fun JarvishStarCore(
-    voiceState: LiveVoiceState,
-    micLevel: Float,
-    modifier: Modifier = Modifier,
-) {
-    val transition = rememberInfiniteTransition(label = "jarvish_star_core")
-    val breathe by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "star_breathe",
-    )
-    val rotateDeg by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (voiceState == LiveVoiceState.THINKING) 360f else 10f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (voiceState == LiveVoiceState.THINKING) 2200 else 3600,
-                easing = if (voiceState == LiveVoiceState.THINKING) LinearEasing else FastOutSlowInEasing,
-            ),
-            repeatMode = if (voiceState == LiveVoiceState.THINKING) RepeatMode.Restart else RepeatMode.Reverse,
-        ),
-        label = "star_rotate",
-    )
-    val levelBoost by animateFloatAsState(
-        targetValue = (micLevel.coerceIn(0f, 1f) * 0.24f),
-        animationSpec = tween(120),
-        label = "star_mic_boost",
-    )
-
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                val scale = breathe + levelBoost
-                scaleX = scale
-                scaleY = scale
-                rotationZ = if (voiceState == LiveVoiceState.THINKING) rotateDeg else rotateDeg - 5f
-            }
-            .drawWithCache {
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val r = size.minDimension * 0.42f
-                val inner = r * 0.24f
-
-                val starPath = Path().apply {
-                    moveTo(cx, cy - r)
-                    quadraticTo(cx + inner * 0.55f, cy - inner * 0.55f, cx + r, cy)
-                    quadraticTo(cx + inner * 0.55f, cy + inner * 0.55f, cx, cy + r)
-                    quadraticTo(cx - inner * 0.55f, cy + inner * 0.55f, cx - r, cy)
-                    quadraticTo(cx - inner * 0.55f, cy - inner * 0.55f, cx, cy - r)
-                    close()
-                }
-
-                val haloBrush = Brush.radialGradient(
-                    colors = listOf(
-                        JarvishCyan.copy(alpha = 0.38f),
-                        JarvishActionBlue.copy(alpha = 0.14f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(cx, cy),
-                    radius = size.minDimension * 0.58f,
-                )
-
-                val starBrush = Brush.linearGradient(
-                    colors = listOf(
-                        JarvishCyan,
-                        JarvishActionBlue,
-                        Color(0xFF00D2FF),
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height),
-                )
-
-                onDrawBehind {
-                    drawCircle(brush = haloBrush, radius = size.minDimension * 0.58f, center = Offset(cx, cy))
-                    drawPath(path = starPath, brush = starBrush)
-                    drawPath(
-                        path = starPath,
-                        color = Color.White.copy(alpha = 0.45f),
-                        style = Stroke(width = 1.5.dp.toPx()),
-                    )
-                }
-            },
-    )
 }

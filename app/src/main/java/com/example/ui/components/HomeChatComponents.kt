@@ -1,11 +1,19 @@
 package com.example.ui.components
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,9 +48,12 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PresentToAll
 import androidx.compose.material.icons.rounded.Stop
@@ -54,55 +65,60 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.example.ui.screens.TwoBarMenuGlyph
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.MessageEntity
+import com.example.ui.screens.TwoBarMenuGlyph
 import com.example.ui.state.AttachmentType
 import com.example.ui.state.LiveVoiceState
 import com.example.ui.state.PendingAttachment
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishBorderSubtle
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextMuted
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 @Composable
 fun JarvishTopBar(
+    isHudDarkMode: Boolean,
+    onToggleTheme: () -> Unit,
     onMenuClick: () -> Unit,
     onNewChatClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
+    val haptic = LocalHapticFeedback.current
     val menuCd = stringResource(R.string.cd_open_menu)
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(JarvishBackground)
+            .background(palette.background)
             .statusBarsPadding()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -112,10 +128,8 @@ fun JarvishTopBar(
             modifier = Modifier.testTag("top_bar_menu_button"),
         ) {
             TwoBarMenuGlyph(
-                color = JarvishTextPrimary,
-                modifier = Modifier.semantics {
-                    contentDescription = menuCd
-                },
+                color = palette.textPrimary,
+                modifier = Modifier.semantics { contentDescription = menuCd },
             )
         }
 
@@ -129,11 +143,39 @@ fun JarvishTopBar(
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.titleLarge,
-                color = JarvishTextPrimary,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = if (isHudDarkMode) 1.0.sp else 0.sp,
+                ),
+                color = palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+
+        // Instant Clean Pearl White <-> Stark Obsidian HUD Mode toggle
+        IconButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleTheme()
+            },
+            modifier = Modifier.testTag("top_bar_theme_toggle"),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(palette.accentSoft)
+                    .border(1.dp, palette.glassBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isHudDarkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = stringResource(R.string.cd_toggle_hud_theme),
+                    tint = palette.accentCyan,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
 
         IconButton(
@@ -143,22 +185,95 @@ fun JarvishTopBar(
             Icon(
                 imageVector = Icons.Outlined.EditNote,
                 contentDescription = stringResource(R.string.cd_new_chat),
-                tint = JarvishTextPrimary,
+                tint = palette.textPrimary,
                 modifier = Modifier.size(24.dp),
             )
         }
     }
 }
 
+/**
+ * Minimal top holographic telemetry readiness strip:
+ * ONLINE • MEMORY READY • VOICE ACTIVE (or LISTENING when mic is hot).
+ */
+@Composable
+fun JarvishTelemetryStrip(
+    isListening: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = JarvishHudColors
+    val pulseTransition = rememberInfiniteTransition(label = "telemetry_pulse")
+    val dotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isListening) 650 else 1700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "telemetry_dot",
+    )
+
+    val onlineLabel = stringResource(R.string.telemetry_online)
+    val memoryLabel = stringResource(R.string.telemetry_memory_ready)
+    val voiceLabel = stringResource(
+        if (isListening) R.string.telemetry_voice_listening else R.string.telemetry_voice_active,
+    )
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
+            modifier = Modifier.testTag("hud_telemetry_strip"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(
+                            (if (isListening) palette.success else palette.accentCyan).copy(alpha = dotAlpha),
+                        ),
+                )
+                Text(
+                    text = "$onlineLabel  •  $memoryLabel  •  $voiceLabel",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.9.sp,
+                    ),
+                    color = if (palette.isDark) palette.accentCyan.copy(alpha = 0.92f) else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 fun JarvishEmptyHomeState(
+    micLevel: Float,
+    isListening: Boolean,
     onCoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
+            .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -167,25 +282,30 @@ fun JarvishEmptyHomeState(
         ) {
             Box(
                 modifier = Modifier
-                    .size(204.dp)
+                    .size(254.dp)
                     .clip(CircleShape)
                     .clickable(onClick = onCoreClick)
                     .testTag("home_holographic_core"),
                 contentAlignment = Alignment.Center,
             ) {
-                JarvishHolographicCore(
-                    modifier = Modifier.size(196.dp),
-                    voiceState = LiveVoiceState.IDLE,
+                JarvishHudCore(
+                    modifier = Modifier.size(246.dp),
+                    voiceState = if (isListening) LiveVoiceState.LISTENING else LiveVoiceState.IDLE,
+                    micLevel = micLevel,
+                    showBrandLabel = true,
                     contentDescriptionText = stringResource(R.string.cd_jarvish_core),
                 )
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(22.dp))
 
             Text(
                 text = stringResource(R.string.greeting_whats_next),
-                style = MaterialTheme.typography.headlineMedium,
-                color = JarvishTextPrimary,
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = if (palette.isDark) FontWeight.Medium else FontWeight.Normal,
+                    letterSpacing = if (palette.isDark) 0.4.sp else 0.sp,
+                ),
+                color = palette.textPrimary,
                 textAlign = TextAlign.Center,
             )
 
@@ -194,7 +314,7 @@ fun JarvishEmptyHomeState(
             Text(
                 text = stringResource(R.string.greeting_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
@@ -209,6 +329,7 @@ fun JarvishMessageList(
     onReadAloudClick: (MessageEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
     val listState = rememberLazyListState()
 
     LaunchedEffect(messages.size, isProcessingReply) {
@@ -221,14 +342,11 @@ fun JarvishMessageList(
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(messages, key = { it.id }) { message ->
             if (message.role == "assistant") {
-                val isSpeakingThis = speakingMessageId == message.id
-                val isVoiceReply = message.attachmentType?.startsWith("voice_") == true
-
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -238,7 +356,7 @@ fun JarvishMessageList(
                 ) {
                     Box(
                         modifier = Modifier
-                            .padding(top = 4.dp)
+                            .padding(top = 6.dp)
                             .size(28.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -247,45 +365,52 @@ fun JarvishMessageList(
 
                     Spacer(modifier = Modifier.width(10.dp))
 
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = JarvishTextPrimary,
-                        )
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = 2.dp),
+                    Surface(
+                        color = palette.assistantBubbleBg,
+                        shape = RoundedCornerShape(
+                            topStart = 6.dp,
+                            topEnd = 20.dp,
+                            bottomStart = 20.dp,
+                            bottomEnd = 20.dp,
+                        ),
+                        border = BorderStroke(1.dp, palette.glassBorder),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = 14.dp,
+                                vertical = 12.dp,
+                            ),
                         ) {
-                            IconButton(
-                                onClick = { onReadAloudClick(message) },
-                                modifier = Modifier.testTag("speak_message_button_${message.id}"),
-                            ) {
-                                Icon(
-                                    imageVector = if (isSpeakingThis) {
-                                        Icons.Rounded.Stop
-                                    } else {
-                                        Icons.AutoMirrored.Rounded.VolumeUp
-                                    },
-                                    contentDescription = stringResource(
-                                        if (isSpeakingThis) R.string.cd_stop_reading else R.string.cd_read_aloud,
-                                    ),
-                                    tint = if (isSpeakingThis) JarvishCyan else JarvishTextSecondary,
-                                    modifier = Modifier.size(20.dp),
-                                )
+                            val segments = androidx.compose.runtime.remember(message.content) {
+                                parseAssistantSegments(message.content)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                segments.forEach { segment ->
+                                    when (segment) {
+                                        is AssistantMessageSegment.PlainText -> {
+                                            Text(
+                                                text = segment.text,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = palette.textPrimary,
+                                            )
+                                        }
+                                        is AssistantMessageSegment.CodeBlock -> {
+                                            JarvishCodeCard(
+                                                language = segment.language,
+                                                code = segment.code,
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
+                            Spacer(modifier = Modifier.height(6.dp))
+
                             Text(
-                                text = buildString {
-                                    append(formatTimestamp(message.timestamp))
-                                    if (isVoiceReply) {
-                                        append(" · ")
-                                        append(stringResource(R.string.ai_voice_tag))
-                                    }
-                                },
+                                text = formatTimestamp(message.timestamp),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = JarvishTextMuted,
+                                color = palette.textMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -300,7 +425,9 @@ fun JarvishMessageList(
                     horizontalAlignment = Alignment.End,
                 ) {
                     if (!message.attachmentUri.isNullOrBlank() &&
-                        (message.attachmentType == "photo" || message.attachmentType == "camera")
+                        (message.attachmentType == "photo" ||
+                            message.attachmentType == "camera" ||
+                            message.attachmentType == "ocr_translate")
                     ) {
                         AsyncImage(
                             model = Uri.parse(message.attachmentUri),
@@ -311,12 +438,13 @@ fun JarvishMessageList(
                                 .padding(bottom = 6.dp)
                                 .size(width = 210.dp, height = 160.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .border(1.dp, JarvishBorderLight, RoundedCornerShape(18.dp)),
+                                .border(1.dp, palette.glassBorder, RoundedCornerShape(18.dp)),
                         )
                     } else if (!message.attachmentLabel.isNullOrBlank()) {
                         Surface(
-                            color = JarvishCyanSoft,
+                            color = palette.accentSoft,
                             shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, palette.glassBorder),
                             modifier = Modifier.padding(bottom = 6.dp),
                         ) {
                             Row(
@@ -330,14 +458,14 @@ fun JarvishMessageList(
                                         else -> Icons.Outlined.Description
                                     },
                                     contentDescription = null,
-                                    tint = JarvishActionBlue,
+                                    tint = palette.accentCyan,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = message.attachmentLabel,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = JarvishTextPrimary,
+                                    color = palette.textPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -347,19 +475,20 @@ fun JarvishMessageList(
 
                     if (message.content.isNotBlank()) {
                         Surface(
-                            color = JarvishSurfaceVariant,
+                            color = palette.userBubbleBg,
                             shape = RoundedCornerShape(
                                 topStart = 20.dp,
                                 topEnd = 20.dp,
                                 bottomStart = 20.dp,
                                 bottomEnd = 6.dp,
                             ),
+                            border = BorderStroke(1.dp, palette.glassBorderStrong.copy(alpha = 0.45f)),
                             modifier = Modifier.widthIn(max = 310.dp),
                         ) {
                             Text(
                                 text = message.content,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = JarvishTextPrimary,
+                                color = palette.textPrimary,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             )
                         }
@@ -370,7 +499,7 @@ fun JarvishMessageList(
                     Text(
                         text = "${formatTimestamp(message.timestamp)} · ${stringResource(R.string.chat_saved_local_note)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = JarvishTextMuted,
+                        color = palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(end = 4.dp),
@@ -392,13 +521,13 @@ fun JarvishMessageList(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = JarvishCyan,
+                        color = palette.accentCyan,
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = stringResource(R.string.live_state_thinking),
                         style = MaterialTheme.typography.bodySmall,
-                        color = JarvishTextSecondary,
+                        color = palette.textSecondary,
                     )
                 }
             }
@@ -411,6 +540,7 @@ fun JarvishFloatingInputBar(
     inputText: String,
     pendingAttachment: PendingAttachment?,
     isListening: Boolean,
+    micLevel: Float,
     onInputChanged: (String) -> Unit,
     onAttachmentClick: () -> Unit,
     onRemoveAttachment: () -> Unit,
@@ -419,7 +549,19 @@ fun JarvishFloatingInputBar(
     onSendClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = JarvishHudColors
     val canSend = inputText.isNotBlank() || pendingAttachment != null
+
+    val auraTransition = rememberInfiniteTransition(label = "pill_neon_aura")
+    val auraPulse by auraTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(if (isListening) 900 else 2400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pill_neon_pulse",
+    )
 
     Column(
         modifier = modifier
@@ -441,9 +583,9 @@ fun JarvishFloatingInputBar(
             ) {
                 pendingAttachment?.let { attachment ->
                     Surface(
-                        color = JarvishSurfaceVariant,
+                        color = palette.surfaceGlass,
                         shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, JarvishBorderLight),
+                        border = BorderStroke(1.dp, palette.glassBorder),
                         modifier = Modifier
                             .padding(bottom = 8.dp)
                             .testTag("pending_attachment_chip"),
@@ -468,7 +610,7 @@ fun JarvishFloatingInputBar(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(JarvishCyanSoft),
+                                        .background(palette.accentSoft),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -478,7 +620,7 @@ fun JarvishFloatingInputBar(
                                             else -> Icons.Outlined.Description
                                         },
                                         contentDescription = null,
-                                        tint = JarvishActionBlue,
+                                        tint = palette.accentCyan,
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
@@ -487,7 +629,7 @@ fun JarvishFloatingInputBar(
                             Text(
                                 text = attachment.label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = JarvishTextPrimary,
+                                color = palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 200.dp),
@@ -499,7 +641,7 @@ fun JarvishFloatingInputBar(
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
                                     contentDescription = stringResource(R.string.cd_remove_attachment),
-                                    tint = JarvishTextSecondary,
+                                    tint = palette.textSecondary,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -508,148 +650,204 @@ fun JarvishFloatingInputBar(
                 }
             }
 
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = JarvishSurfaceVariant,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (isListening) JarvishCyan else JarvishBorderSubtle.copy(alpha = 0.7f),
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = RoundedCornerShape(28.dp),
-                        ambientColor = JarvishCyan.copy(alpha = 0.14f),
-                        spotColor = Color.Black.copy(alpha = 0.08f),
+            Box(modifier = Modifier.fillMaxWidth()) {
+                // Animated neon cyan outer border aura behind the 28dp rounded pill
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawWithCache {
+                            val auraBrush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    palette.accentCyan.copy(alpha = 0.85f),
+                                    palette.accentBlue.copy(alpha = 0.85f),
+                                    palette.accentCyan.copy(alpha = 0.85f),
+                                ),
+                            )
+                            val radius = 28.dp.toPx()
+                            val expand = 6.dp.toPx()
+                            onDrawBehind {
+                                val alphaFactor = when {
+                                    isListening -> 0.50f * auraPulse
+                                    palette.isDark -> 0.34f * auraPulse
+                                    else -> 0.16f * auraPulse
+                                }
+                                drawRoundRect(
+                                    brush = auraBrush,
+                                    topLeft = Offset(-expand, -expand * 0.6f),
+                                    size = Size(size.width + expand * 2f, size.height + expand * 1.2f),
+                                    cornerRadius = CornerRadius(radius + expand, radius + expand),
+                                    alpha = alphaFactor,
+                                )
+                            }
+                        },
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = palette.surfacePill,
+                    border = BorderStroke(
+                        width = if (isListening) 1.5.dp else 1.dp,
+                        color = when {
+                            isListening -> palette.accentCyan
+                            palette.isDark -> palette.glassBorderStrong.copy(alpha = 0.55f)
+                            else -> palette.glassBorder
+                        },
                     ),
-            ) {
-                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // + Attachment button
-                    IconButton(
-                        onClick = onAttachmentClick,
-                        modifier = Modifier.testTag("input_add_button"),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(JarvishBackground)
-                                .border(1.dp, JarvishBorderLight, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = stringResource(R.string.cd_open_attachments),
-                                tint = JarvishTextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-
-                    // Input field
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                text = if (isListening) {
-                                    stringResource(R.string.voice_listening_hint)
-                                } else {
-                                    stringResource(R.string.input_placeholder)
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = if (isListening) JarvishCyan else JarvishTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = onInputChanged,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = JarvishTextPrimary,
-                            ),
-                            cursorBrush = SolidColor(JarvishActionBlue),
-                            maxLines = 4,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (canSend) onSendClick()
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("chat_input_field"),
-                        )
-                    }
-
-                    // Microphone button
-                    IconButton(
-                        onClick = onMicClick,
-                        modifier = Modifier.testTag("input_mic_button"),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isListening) JarvishEndRed.copy(alpha = 0.14f) else Color.Transparent,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                                contentDescription = stringResource(
-                                    if (isListening) R.string.cd_stop_voice else R.string.cd_voice_input,
-                                ),
-                                tint = if (isListening) JarvishEndRed else JarvishTextPrimary,
-                                modifier = Modifier.size(21.dp),
-                            )
-                        }
-                    }
-
-                    // Live Hologram Waveform OR Send button
-                    IconButton(
-                        onClick = if (canSend) onSendClick else onLiveModeClick,
-                        modifier = Modifier.testTag(
-                            if (canSend) "input_send_button" else "input_live_mode_button",
+                        .shadow(
+                            elevation = if (palette.isDark) 12.dp else 8.dp,
+                            shape = RoundedCornerShape(28.dp),
+                            ambientColor = palette.accentCyan.copy(alpha = if (palette.isDark) 0.35f else 0.14f),
+                            spotColor = if (palette.isDark) palette.accentBlue.copy(alpha = 0.35f) else Color.Black.copy(alpha = 0.08f),
                         ),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        // + Attachment button
+                        IconButton(
+                            onClick = onAttachmentClick,
+                            modifier = Modifier.testTag("input_add_button"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfaceElevated)
+                                    .border(1.dp, palette.glassBorder, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.cd_open_attachments),
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        // Input field
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    brush = if (canSend) {
-                                        Brush.linearGradient(
-                                            colors = listOf(JarvishActionBlue, JarvishActionBlue),
-                                        )
+                                .weight(1f)
+                                .padding(horizontal = 4.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = if (isListening) {
+                                        stringResource(R.string.voice_listening_hint)
                                     } else {
-                                        Brush.linearGradient(
-                                            colors = listOf(JarvishCyan, JarvishActionBlue),
-                                        )
+                                        stringResource(R.string.input_placeholder)
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isListening) palette.accentCyan else palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = onInputChanged,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = palette.textPrimary,
+                                ),
+                                cursorBrush = SolidColor(palette.accentCyan),
+                                maxLines = 4,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (canSend) onSendClick()
                                     },
                                 ),
-                            contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat_input_field"),
+                            )
+                        }
+
+                        // Real-time audio equalizer bars when actively listening
+                        AnimatedVisibility(
+                            visible = isListening,
+                            enter = fadeIn() + scaleIn(initialScale = 0.8f),
+                            exit = fadeOut() + scaleOut(targetScale = 0.8f),
                         ) {
-                            if (canSend) {
+                            JarvishEqualizerBars(
+                                micLevel = micLevel,
+                                color = palette.accentCyan,
+                                modifier = Modifier.padding(end = 2.dp),
+                            )
+                        }
+
+                        // Microphone button
+                        IconButton(
+                            onClick = onMicClick,
+                            modifier = Modifier.testTag("input_mic_button"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isListening) palette.dangerSoft else Color.Transparent,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.Send,
-                                    contentDescription = stringResource(R.string.cd_send_message),
-                                    tint = JarvishBackground,
-                                    modifier = Modifier.size(18.dp),
+                                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                    contentDescription = stringResource(
+                                        if (isListening) R.string.cd_stop_voice else R.string.cd_voice_input,
+                                    ),
+                                    tint = if (isListening) palette.danger else palette.textPrimary,
+                                    modifier = Modifier.size(21.dp),
                                 )
-                            } else {
-                                JarvishWaveformGlyph(color = JarvishBackground)
+                            }
+                        }
+
+                        // Dynamic Right Circular Button: Empty -> Live Wave | Typed -> Upward Arrow Send
+                        AnimatedContent(
+                            targetState = canSend,
+                            transitionSpec = {
+                                (fadeIn(animationSpec = tween(160)) + scaleIn(initialScale = 0.8f, animationSpec = tween(160)))
+                                    .togetherWith(
+                                        fadeOut(animationSpec = tween(120)) + scaleOut(targetScale = 0.8f, animationSpec = tween(120)),
+                                    )
+                            },
+                            label = "LiveOrSendButton",
+                        ) { hasText ->
+                            IconButton(
+                                onClick = if (hasText) onSendClick else onLiveModeClick,
+                                modifier = Modifier.testTag(
+                                    if (hasText) "input_send_button" else "input_live_mode_button",
+                                ),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.pillActionBg)
+                                        .then(
+                                            if (palette.isDark) {
+                                                Modifier.border(1.dp, palette.glassBorderStrong.copy(alpha = 0.65f), CircleShape)
+                                            } else {
+                                                Modifier
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasText) Icons.Rounded.ArrowUpward else Icons.Rounded.GraphicEq,
+                                        contentDescription = stringResource(
+                                            if (hasText) R.string.cd_send_message else R.string.cd_live_mode,
+                                        ),
+                                        tint = palette.pillActionContent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
                             }
                         }
                     }

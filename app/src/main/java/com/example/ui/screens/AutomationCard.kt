@@ -42,15 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.automation.JarvishMacro
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 
 @Composable
 fun AutomationSection(
@@ -63,6 +55,7 @@ fun AutomationSection(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -71,13 +64,13 @@ fun AutomationSection(
         Text(
             text = stringResource(R.string.settings_macros_section),
             style = MaterialTheme.typography.labelLarge,
-            color = JarvishTextSecondary,
+            color = palette.textSecondary,
         )
 
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = JarvishSurfaceVariant,
-            border = BorderStroke(1.dp, JarvishBorderLight),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("settings_automation_card"),
@@ -91,7 +84,7 @@ fun AutomationSection(
                 Text(
                     text = stringResource(R.string.settings_macros_desc),
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
 
                 // Quick 1-tap preset macro buttons
@@ -105,7 +98,7 @@ fun AutomationSection(
                             onAddStartWorkPreset()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, JarvishCyan.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, palette.glassBorderStrong),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -113,7 +106,7 @@ fun AutomationSection(
                     ) {
                         Text(
                             text = stringResource(R.string.settings_macros_preset_work),
-                            color = JarvishActionBlue,
+                            color = palette.accentCyan,
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -126,7 +119,7 @@ fun AutomationSection(
                             onAddGamingPreset()
                         },
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, JarvishCyan.copy(alpha = 0.6f)),
+                        border = BorderStroke(1.dp, palette.glassBorderStrong),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -134,7 +127,7 @@ fun AutomationSection(
                     ) {
                         Text(
                             text = stringResource(R.string.settings_macros_preset_gaming),
-                            color = JarvishActionBlue,
+                            color = palette.accentCyan,
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -150,8 +143,8 @@ fun AutomationSection(
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = JarvishActionBlue,
-                        contentColor = JarvishBackground,
+                        containerColor = palette.accentCyan,
+                        contentColor = palette.background,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -171,16 +164,16 @@ fun AutomationSection(
                     Text(
                         text = stringResource(R.string.settings_macros_empty),
                         style = MaterialTheme.typography.bodySmall,
-                        color = JarvishTextSecondary,
+                        color = palette.textSecondary,
                     )
                 } else {
-                    HorizontalDivider(color = JarvishBorderLight)
+                    HorizontalDivider(color = palette.divider)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         macros.forEach { macro ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = JarvishBackground,
-                                border = BorderStroke(1.dp, JarvishBorderLight),
+                                color = palette.background,
+                                border = BorderStroke(1.dp, palette.glassBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("macro_item_${macro.trigger.replace(' ', '_')}"),
@@ -195,13 +188,13 @@ fun AutomationSection(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
-                                            .background(JarvishCyanSoft),
+                                            .background(palette.accentSoft),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.Bolt,
                                             contentDescription = null,
-                                            tint = JarvishActionBlue,
+                                            tint = palette.accentCyan,
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
@@ -212,7 +205,7 @@ fun AutomationSection(
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = JarvishTextPrimary,
+                                            color = palette.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -220,7 +213,7 @@ fun AutomationSection(
                                         Text(
                                             text = macro.summary(),
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = JarvishTextSecondary,
+                                            color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -237,7 +230,7 @@ fun AutomationSection(
                                         Icon(
                                             imageVector = Icons.Rounded.PlayArrow,
                                             contentDescription = stringResource(R.string.settings_macros_run_cd),
-                                            tint = JarvishActionBlue,
+                                            tint = palette.accentCyan,
                                             modifier = Modifier.size(22.dp),
                                         )
                                     }
@@ -253,7 +246,7 @@ fun AutomationSection(
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = stringResource(R.string.settings_macros_delete_cd),
-                                            tint = JarvishEndRed,
+                                            tint = palette.danger,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }

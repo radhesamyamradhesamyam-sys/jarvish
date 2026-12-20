@@ -26,9 +26,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
@@ -57,24 +60,15 @@ import com.example.LearnedSkill
 import com.example.R
 import com.example.automation.JarvishMacro
 import com.example.data.local.VoiceLanguage
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishEndRedSoft
-import com.example.ui.theme.JarvishSuccessGreen
-import com.example.ui.theme.JarvishSuccessGreenSoft
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 import com.example.util.DevicePermissionStatus
 
 @Composable
 fun SettingsOverlay(
+    isHudDarkMode: Boolean,
     voiceLanguage: VoiceLanguage,
     autoListenLoop: Boolean,
+    handsFreeWakeEnabled: Boolean,
     voicePitch: Float,
     voiceSpeed: Float,
     speakInTextMode: Boolean,
@@ -87,8 +81,10 @@ fun SettingsOverlay(
     serverStatusOk: Boolean,
     learnedSkills: List<LearnedSkill>,
     macros: List<JarvishMacro>,
+    onSelectHudDarkMode: (Boolean) -> Unit,
     onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
     onToggleAutoListen: (Boolean) -> Unit,
+    onToggleHandsFreeWake: (Boolean) -> Unit,
     onPitchChange: (Float) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onToggleSpeakInTextMode: (Boolean) -> Unit,
@@ -97,6 +93,12 @@ fun SettingsOverlay(
     onServerUrlChange: (String) -> Unit,
     onServerTokenChange: (String) -> Unit,
     onTestServerConnection: () -> Unit,
+    windowsPcUrl: String = "",
+    isTestingPcLink: Boolean = false,
+    pcLinkStatusMessage: String? = null,
+    pcLinkStatusOk: Boolean = false,
+    onWindowsPcUrlChange: (String) -> Unit = {},
+    onTestPcLink: () -> Unit = {},
     onAddLearnedSkill: (String, String) -> Unit,
     onDeleteLearnedSkill: (String) -> Unit,
     onClearAllLearnedSkills: () -> Unit,
@@ -110,6 +112,7 @@ fun SettingsOverlay(
     onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
     onClearHistory: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -117,11 +120,12 @@ fun SettingsOverlay(
     BackHandler(onBack = onClose)
     var showClearDialog by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(JarvishBackground)
+            .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -142,14 +146,14 @@ fun SettingsOverlay(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = stringResource(R.string.action_back),
-                    tint = JarvishTextPrimary,
+                    tint = palette.textPrimary,
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = stringResource(R.string.settings_title),
                 style = MaterialTheme.typography.titleLarge,
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
             )
         }
 
@@ -160,12 +164,37 @@ fun SettingsOverlay(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            // Dual-Theme Futuristic Display Mode Selector
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_theme_section),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textSecondary,
+                )
+                ThemeOptionCard(
+                    icon = Icons.Outlined.LightMode,
+                    title = stringResource(R.string.settings_theme_pearl),
+                    subtitle = stringResource(R.string.settings_theme_pearl_sub),
+                    selected = !isHudDarkMode,
+                    onClick = { onSelectHudDarkMode(false) },
+                    tag = "settings_theme_pearl_card",
+                )
+                ThemeOptionCard(
+                    icon = Icons.Outlined.DarkMode,
+                    title = stringResource(R.string.settings_theme_obsidian),
+                    subtitle = stringResource(R.string.settings_theme_obsidian_sub),
+                    selected = isHudDarkMode,
+                    onClick = { onSelectHudDarkMode(true) },
+                    tag = "settings_theme_obsidian_card",
+                )
+            }
+
             // Voice Language (English / Hindi)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = stringResource(R.string.settings_voice_section),
                     style = MaterialTheme.typography.labelLarge,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
                 LanguageOptionCard(
                     title = stringResource(R.string.settings_language_english),
@@ -186,10 +215,12 @@ fun SettingsOverlay(
             // Voice Tuning & Behavior (UshaSettingsManager)
             VoiceTuningSection(
                 autoListenLoop = autoListenLoop,
+                handsFreeWakeEnabled = handsFreeWakeEnabled,
                 voicePitch = voicePitch,
                 voiceSpeed = voiceSpeed,
                 speakInTextMode = speakInTextMode,
                 onToggleAutoListen = onToggleAutoListen,
+                onToggleHandsFreeWake = onToggleHandsFreeWake,
                 onPitchChange = onPitchChange,
                 onSpeedChange = onSpeedChange,
                 onToggleSpeakInTextMode = onToggleSpeakInTextMode,
@@ -202,6 +233,7 @@ fun SettingsOverlay(
                 permissions.microphoneGranted,
                 permissions.overlayGranted,
                 permissions.accessibilityEnabled,
+                permissions.notificationAccessEnabled,
                 permissions.batteryOptimizationIgnored,
             ).count { it }
 
@@ -214,20 +246,20 @@ fun SettingsOverlay(
                     Text(
                         text = stringResource(R.string.settings_system_permissions_title),
                         style = MaterialTheme.typography.labelLarge,
-                        color = JarvishTextSecondary,
+                        color = palette.textSecondary,
                     )
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (activeCoreCount == 4) JarvishSuccessGreenSoft else JarvishCyanSoft,
+                        color = if (activeCoreCount == 5) palette.successSoft else palette.accentSoft,
                     ) {
                         Text(
-                            text = if (activeCoreCount == 4) {
+                            text = if (activeCoreCount == 5) {
                                 stringResource(R.string.settings_permissions_all_ready)
                             } else {
-                                stringResource(R.string.settings_permissions_progress, activeCoreCount, 4)
+                                stringResource(R.string.settings_permissions_progress, activeCoreCount, 5)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (activeCoreCount == 4) JarvishSuccessGreen else JarvishActionBlue,
+                            color = if (activeCoreCount == 5) palette.success else palette.accentCyan,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                         )
                     }
@@ -235,8 +267,8 @@ fun SettingsOverlay(
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = JarvishSurfaceVariant,
-                    border = BorderStroke(1.dp, JarvishBorderLight),
+                    color = palette.surfaceGlass,
+                    border = BorderStroke(1.dp, palette.glassBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings_system_permissions_card"),
@@ -251,7 +283,7 @@ fun SettingsOverlay(
                             tag = "settings_perm_mic",
                         )
                         HorizontalDivider(
-                            color = JarvishBorderLight,
+                            color = palette.divider,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                         ChecklistPermissionRow(
@@ -263,7 +295,7 @@ fun SettingsOverlay(
                             tag = "settings_perm_overlay",
                         )
                         HorizontalDivider(
-                            color = JarvishBorderLight,
+                            color = palette.divider,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                         ChecklistPermissionRow(
@@ -275,7 +307,19 @@ fun SettingsOverlay(
                             tag = "settings_perm_accessibility",
                         )
                         HorizontalDivider(
-                            color = JarvishBorderLight,
+                            color = palette.divider,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        ChecklistPermissionRow(
+                            icon = Icons.Outlined.NotificationsActive,
+                            title = stringResource(R.string.perm_notif_access_title),
+                            subtitle = stringResource(R.string.perm_notif_access_desc),
+                            active = permissions.notificationAccessEnabled,
+                            onClick = onOpenNotificationSettings,
+                            tag = "settings_perm_notif_access",
+                        )
+                        HorizontalDivider(
+                            color = palette.divider,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                         ChecklistPermissionRow(
@@ -303,7 +347,7 @@ fun SettingsOverlay(
                 )
             }
 
-            // Companion Server (Video editing, diagnostics, n8n workflows)
+            // Companion Server & Windows PC Link
             RemoteServerSection(
                 serverUrl = serverUrl,
                 serverToken = serverToken,
@@ -313,6 +357,12 @@ fun SettingsOverlay(
                 onServerUrlChange = onServerUrlChange,
                 onServerTokenChange = onServerTokenChange,
                 onTestConnection = onTestServerConnection,
+                windowsPcUrl = windowsPcUrl,
+                isTestingPcLink = isTestingPcLink,
+                pcLinkStatusMessage = pcLinkStatusMessage,
+                pcLinkStatusOk = pcLinkStatusOk,
+                onWindowsPcUrlChange = onWindowsPcUrlChange,
+                onTestPcLink = onTestPcLink,
             )
 
             // Self-Learning Skills (UshaLearningAndServer)
@@ -338,12 +388,12 @@ fun SettingsOverlay(
                 Text(
                     text = stringResource(R.string.settings_storage_section),
                     style = MaterialTheme.typography.labelLarge,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = JarvishSurfaceVariant,
-                    border = BorderStroke(1.dp, JarvishBorderLight),
+                    color = palette.surfaceGlass,
+                    border = BorderStroke(1.dp, palette.glassBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
@@ -363,13 +413,13 @@ fun SettingsOverlay(
                             modifier = Modifier
                                 .size(40.dp)
                                 .clip(CircleShape)
-                                .background(JarvishEndRedSoft),
+                                .background(palette.dangerSoft),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.DeleteOutline,
                                 contentDescription = null,
-                                tint = JarvishEndRed,
+                                tint = palette.danger,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -378,13 +428,13 @@ fun SettingsOverlay(
                             Text(
                                 text = stringResource(R.string.settings_clear_history),
                                 style = MaterialTheme.typography.titleSmall,
-                                color = if (conversationCount > 0) JarvishEndRed else JarvishTextSecondary,
+                                color = if (conversationCount > 0) palette.danger else palette.textSecondary,
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = stringResource(R.string.settings_clear_history_desc),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = JarvishTextSecondary,
+                                color = palette.textSecondary,
                             )
                         }
                     }
@@ -397,12 +447,14 @@ fun SettingsOverlay(
     if (showClearDialog) {
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
-            containerColor = JarvishBackground,
+            containerColor = palette.surfaceElevated,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
             title = { Text(stringResource(R.string.settings_clear_confirm_title)) },
             text = { Text(stringResource(R.string.settings_clear_confirm_body)) },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
-                    Text(stringResource(R.string.settings_cancel), color = JarvishTextSecondary)
+                    Text(stringResource(R.string.settings_cancel), color = palette.textSecondary)
                 }
             },
             confirmButton = {
@@ -412,10 +464,78 @@ fun SettingsOverlay(
                         onClearHistory()
                     },
                 ) {
-                    Text(stringResource(R.string.settings_clear_action), color = JarvishEndRed)
+                    Text(stringResource(R.string.settings_clear_action), color = palette.danger)
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ThemeOptionCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+) {
+    val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) palette.accentSoft else palette.surfaceGlass,
+        border = BorderStroke(1.dp, if (selected) palette.glassBorderStrong else palette.glassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .testTag(tag),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) palette.accentCyan.copy(alpha = 0.16f) else palette.background),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) palette.accentCyan else palette.textSecondary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+            }
+            Icon(
+                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (selected) palette.accentCyan else palette.textSecondary,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
 }
 
@@ -428,10 +548,11 @@ private fun LanguageOptionCard(
     tag: String,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = if (selected) JarvishCyanSoft.copy(alpha = 0.7f) else JarvishSurfaceVariant,
-        border = BorderStroke(1.dp, if (selected) JarvishCyan.copy(alpha = 0.6f) else JarvishBorderLight),
+        color = if (selected) palette.accentSoft else palette.surfaceGlass,
+        border = BorderStroke(1.dp, if (selected) palette.glassBorderStrong else palette.glassBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -451,19 +572,19 @@ private fun LanguageOptionCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
             }
             Icon(
                 imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                 contentDescription = null,
-                tint = if (selected) JarvishActionBlue else JarvishTextSecondary,
+                tint = if (selected) palette.accentCyan else palette.textSecondary,
                 modifier = Modifier.size(22.dp),
             )
         }
@@ -480,6 +601,7 @@ private fun ChecklistPermissionRow(
     tag: String,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -495,13 +617,13 @@ private fun ChecklistPermissionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(if (active) JarvishSuccessGreenSoft else JarvishBackground),
+                .background(if (active) palette.successSoft else palette.background),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = if (active) Icons.Rounded.CheckCircle else icon,
                 contentDescription = null,
-                tint = if (active) JarvishSuccessGreen else JarvishTextSecondary,
+                tint = if (active) palette.success else palette.textSecondary,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -510,24 +632,24 @@ private fun ChecklistPermissionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = JarvishTextPrimary,
+                color = palette.textPrimary,
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (active) JarvishSuccessGreenSoft else JarvishActionBlue,
+            color = if (active) palette.successSoft else palette.accentCyan,
         ) {
             Text(
                 text = stringResource(if (active) R.string.status_active else R.string.status_enable),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (active) JarvishSuccessGreen else JarvishBackground,
+                color = if (active) palette.success else palette.background,
                 modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
             )
         }
@@ -545,10 +667,11 @@ private fun PermissionRowCard(
     tag: String,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = JarvishSurfaceVariant,
-        border = BorderStroke(1.dp, JarvishBorderLight),
+        color = palette.surfaceGlass,
+        border = BorderStroke(1.dp, palette.glassBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
@@ -568,13 +691,13 @@ private fun PermissionRowCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (granted) JarvishSuccessGreenSoft else JarvishBackground),
+                    .background(if (granted) palette.successSoft else palette.background),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = if (granted) JarvishSuccessGreen else JarvishTextSecondary,
+                    tint = if (granted) palette.success else palette.textSecondary,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -583,24 +706,24 @@ private fun PermissionRowCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = JarvishTextPrimary,
+                    color = palette.textPrimary,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (granted) JarvishSuccessGreenSoft else JarvishBackground,
+                color = if (granted) palette.successSoft else palette.background,
             ) {
                 Text(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (granted) JarvishSuccessGreen else JarvishActionBlue,
+                    color = if (granted) palette.success else palette.accentCyan,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 )
             }

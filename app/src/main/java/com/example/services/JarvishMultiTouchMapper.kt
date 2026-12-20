@@ -1,0 +1,553 @@
+package com.example.services
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import com.example.R
+import com.example.UshaSystemPermissions
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class MultiTouchRunResult(
+    val executed: Boolean,
+    val pointCount: Int,
+    val message: String,
+    val missingAccessibility: Boolean = false,
+)
+
+/**
+ * Interactive floating Multi-Touch Mapper overlay for Jarvish:
+ *  - Shows a sleek floating cyan-bordered control strip (+ Point | Run | Save | X)
+ *  - Lets the user drag up to 5 numbered touch markers (1..5) anywhere over any external app
+ *  - Persists exact center coordinates in SharedPreferences ("jarvish_multitouch_points")
+ *  - Dispatches simultaneous taps across all saved coordinates via JarvishAccessibilityService
+ */
+class JarvishMultiTouchMapper private constructor(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val windowManager: WindowManager =
+        appContext.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val prefs: SharedPreferences =
+        appContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val loopHandler = Handler(Looper.getMainLooper())
+
+    private val markerViews = ArrayList<TextView>()
+    private val markerParams = ArrayList<WindowManager.LayoutParams>()
+    private var controlStrip: LinearLayout? = null
+    private var stripParams: WindowManager.LayoutParams? = null
+    private var loopButton: TextView? = null
+
+    @Volatile
+    var isMapperVisible: Boolean = false
+        private set
+
+    @Volatile
+    var isLoopRunning: Boolean = false
+        private set
+
+    private var loopIntervalMs: Long = DEFAULT_LOOP_INTERVAL_MS
+
+    private val repeatRunnable = object : Runnable {
+        override fun run() {
+            if (!isLoopRunning) return
+            val result = executeSavedMultiTouch()
+            if (result.missingAccessibility) {
+                stopRepeatLoop(showToast = false)
+                return
+            }
+            loopHandler.postDelayed(this, loopIntervalMs)
+        }
+    }
+
+    fun canShowOverlay(): Boolean = UshaSystemPermissions.canDrawOverlays(appContext)
+
+    /**
+     * Opens the draggable Touch Mapper overlay over any active screen.
+     * Safe to call from background threads.
+     */
+    fun showMapper(): Boolean {
+        if (!canShowOverlay()) {
+            UshaSystemPermissions.openOverlaySettings(appContext)
+            mainHandler.post {
+                Toast.makeText(
+                    appContext,
+                    "Sir, Touch Mapper ke liye Display Over Other Apps permission on kijiye.",
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            return false
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            showMapperOnMain()
+        } else {
+            mainHandler.post { showMapperOnMain() }
+        }
+        return true
+    }
+
+    private fun showMapperOnMain() {
+        if (isMapperVisible) return
+        isMapperVisible = true
+
+        val overlayFlag = overlayWindowType()
+
+        // Top Floating Control Strip (+ Point | ▶ Run | Loop/Stop | Save | ✕)
+        val strip = LinearLayout(appContext).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            elevation = dp(14).toFloat()
+            background = GradientDrawable().apply {
+                cornerRadius = dp(26).toFloat()
+                setColor(Color.parseColor("#EE060B14"))
+                setStroke(dp(1).coerceAtLeast(2), Color.parseColor("#00E5FF"))
+            }
+        }
+
+        strip.addView(
+            createActionLabel(appContext.getString(R.string.mapper_add_point), "#00E5FF") {
+                addTouchPoint(dp(150), dp(350))
+            },
+        )
+        strip.addView(
+            createActionLabel(appContext.getString(R.string.mapper_run), "#22C55E") {
+                val res = executeSavedMultiTouch()
+                if (!res.executed) {
+                    Toast.makeText(appContext, res.message, Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+        val loopBtn = createActionLabel(
+            text = appContext.getString(if (isLoopRunning) R.string.mapper_stop else R.string.mapper_loop),
+            colorHex = if (isLoopRunning) "#EF4444" else "#FBBF24",
+            contentDesc = appContext.getString(
+                if (isLoopRunning) R.string.mapper_stop_cd else R.string.mapper_loop_cd,
+            ),
+        ) {
+            if (isLoopRunning) {
+                stopRepeatLoop()
+            } else {
+                startRepeatLoop(DEFAULT_LOOP_INTERVAL_MS)
+            }
+        }
+        loopButton = loopBtn
+        strip.addView(loopBtn)
+        strip.addView(
+            createActionLabel(appContext.getString(R.string.mapper_save), "#FFFFFF") {
+                savePoints()
+            },
+        )
+        strip.addView(
+            createActionLabel("✕", "#EF4444", contentDesc = appContext.getString(R.string.mapper_close_cd)) {
+                hideMapper()
+            },
+        )
+
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayFlag,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+
+        stripParams = lp
+        controlStrip = strip
+        attachStripDragListener(strip, lp)
+
+        val added = runCatching {
+            windowManager.addView(strip, lp)
+        }.isSuccess
+        if (!added) {
+            isMapperVisible = false
+            controlStrip = null
+            stripParams = null
+            return
+        }
+
+        // Load previously saved coordinates or start with 2 default draggable points
+        if (!loadSavedPoints()) {
+            addTouchPoint(dp(110), dp(420))
+            addTouchPoint(dp(250), dp(420))
+        }
+    }
+
+    /**
+     * Adds a free-draggable numbered circular touch marker (1..5) at the given top-left coordinates.
+     */
+    fun addTouchPoint(startX: Int, startY: Int) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { addTouchPoint(startX, startY) }
+            return
+        }
+        if (markerViews.size >= MAX_POINTS) {
+            Toast.makeText(appContext, "Maximum $MAX_POINTS touch points allowed", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val index = markerViews.size + 1
+        val markerSizePx = dp(MARKER_SIZE_DP)
+        val marker = TextView(appContext).apply {
+            text = index.toString()
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            gravity = Gravity.CENTER
+            contentDescription = "Touch point $index"
+            elevation = dp(12).toFloat()
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#AA00B4D8"))
+                setStroke(dp(2).coerceAtLeast(3), Color.parseColor("#00E5FF"))
+            }
+        }
+
+        val metrics = appContext.resources.displayMetrics
+        val lp = WindowManager.LayoutParams(
+            markerSizePx,
+            markerSizePx,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = startX.coerceIn(0, (metrics.widthPixels - markerSizePx).coerceAtLeast(0))
+            y = startY.coerceIn(0, (metrics.heightPixels - markerSizePx).coerceAtLeast(0))
+        }
+
+        marker.setOnTouchListener(object : View.OnTouchListener {
+            private var initX = 0
+            private var initY = 0
+            private var touchX = 0f
+            private var touchY = 0f
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                val dm = appContext.resources.displayMetrics
+                return when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initX = lp.x
+                        initY = lp.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        lp.x = (initX + (event.rawX - touchX).toInt())
+                            .coerceIn(0, (dm.widthPixels - markerSizePx).coerceAtLeast(0))
+                        lp.y = (initY + (event.rawY - touchY).toInt())
+                            .coerceIn(0, (dm.heightPixels - markerSizePx).coerceAtLeast(0))
+                        runCatching { windowManager.updateViewLayout(marker, lp) }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        })
+
+        runCatching {
+            windowManager.addView(marker, lp)
+            markerViews.add(marker)
+            markerParams.add(lp)
+        }
+    }
+
+    /**
+     * Persists all active marker center coordinates permanently into SharedPreferences.
+     */
+    fun savePoints(): Int {
+        val halfPx = dp(MARKER_SIZE_DP) / 2
+        val snapshot = synchronized(markerParams) { markerParams.map { it.x + halfPx to it.y + halfPx } }
+        if (snapshot.isEmpty()) return 0
+
+        return runCatching {
+            val arr = JSONArray()
+            snapshot.forEach { (cx, cy) ->
+                arr.put(JSONObject().put("x", cx).put("y", cy))
+            }
+            prefs.edit().putString(KEY_POINTS_JSON, arr.toString()).apply()
+            mainHandler.post {
+                Toast.makeText(appContext, "Touch points saved, Sir!", Toast.LENGTH_SHORT).show()
+            }
+            snapshot.size
+        }.getOrDefault(0)
+    }
+
+    private fun loadSavedPoints(): Boolean {
+        return runCatching {
+            val raw = prefs.getString(KEY_POINTS_JSON, null) ?: return false
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return false
+            val halfPx = dp(MARKER_SIZE_DP) / 2
+            val count = minOf(arr.length(), MAX_POINTS)
+            for (i in 0 until count) {
+                val obj = arr.optJSONObject(i) ?: continue
+                addTouchPoint(obj.optInt("x") - halfPx, obj.optInt("y") - halfPx)
+            }
+            markerViews.isNotEmpty()
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Executes simultaneous taps across all active/saved marker coordinates using
+     * JarvishAccessibilityService. Falls back to a safe 2-point center tap if none saved yet.
+     */
+    fun executeSavedMultiTouch(durationMs: Long = DEFAULT_TAP_DURATION_MS): MultiTouchRunResult {
+        val service = JarvishAccessibilityService.instance
+        if (service == null) {
+            JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+            return MultiTouchRunResult(
+                executed = false,
+                pointCount = 0,
+                message = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
+                missingAccessibility = true,
+            )
+        }
+
+        val halfPx = dp(MARKER_SIZE_DP) / 2
+        val coords: Array<FloatArray> = resolveTargetCoordinates(halfPx)
+        val ok = service.performMultiTouch(coords, durationMs)
+        return if (ok) {
+            MultiTouchRunResult(
+                executed = true,
+                pointCount = coords.size,
+                message = "Ji Sir, ${coords.size} saved points par ek saath multi-touch kar diya.",
+            )
+        } else {
+            MultiTouchRunResult(
+                executed = false,
+                pointCount = coords.size,
+                message = "Sir, multi-touch gesture dispatch nahi ho paya.",
+            )
+        }
+    }
+
+    /**
+     * Starts repeating executeSavedMultiTouch() every [intervalMs] (safe minimum 250ms).
+     */
+    fun startRepeatLoop(intervalMs: Long = DEFAULT_LOOP_INTERVAL_MS): Boolean {
+        if (JarvishAccessibilityService.instance == null) {
+            JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+            return false
+        }
+        if (isLoopRunning) return true
+        loopIntervalMs = intervalMs.coerceAtLeast(MIN_LOOP_INTERVAL_MS)
+        isLoopRunning = true
+        loopHandler.removeCallbacks(repeatRunnable)
+        loopHandler.post(repeatRunnable)
+        mainHandler.post {
+            updateLoopButtonUi()
+            Toast.makeText(
+                appContext,
+                "Multi-touch loop chalu ho gaya hai, Sir",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        return true
+    }
+
+    /**
+     * Immediately stops any active multi-touch repeat loop.
+     */
+    fun stopRepeatLoop(showToast: Boolean = true): Boolean {
+        val wasRunning = isLoopRunning
+        isLoopRunning = false
+        loopHandler.removeCallbacks(repeatRunnable)
+        mainHandler.post {
+            updateLoopButtonUi()
+            if (showToast && wasRunning) {
+                Toast.makeText(
+                    appContext,
+                    "Multi-touch loop band kar diya gaya hai",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        return wasRunning
+    }
+
+    private fun updateLoopButtonUi() {
+        val btn = loopButton ?: return
+        if (isLoopRunning) {
+            btn.text = appContext.getString(R.string.mapper_stop)
+            btn.setTextColor(Color.parseColor("#EF4444"))
+            btn.contentDescription = appContext.getString(R.string.mapper_stop_cd)
+        } else {
+            btn.text = appContext.getString(R.string.mapper_loop)
+            btn.setTextColor(Color.parseColor("#FBBF24"))
+            btn.contentDescription = appContext.getString(R.string.mapper_loop_cd)
+        }
+    }
+
+    /**
+     * Cleanly stops any active repeat loop and removes overlay views.
+     */
+    fun onDestroy() {
+        stopRepeatLoop(showToast = false)
+        hideMapper()
+    }
+
+    private fun resolveTargetCoordinates(halfPx: Int): Array<FloatArray> {
+        if (markerParams.isNotEmpty()) {
+            return Array(markerParams.size) { i ->
+                floatArrayOf(
+                    (markerParams[i].x + halfPx).toFloat(),
+                    (markerParams[i].y + halfPx).toFloat(),
+                )
+            }
+        }
+
+        val saved = runCatching {
+            val raw = prefs.getString(KEY_POINTS_JSON, null) ?: return@runCatching null
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) return@runCatching null
+            Array(minOf(arr.length(), MAX_POINTS)) { i ->
+                val obj = arr.getJSONObject(i)
+                floatArrayOf(obj.getDouble("x").toFloat(), obj.getDouble("y").toFloat())
+            }
+        }.getOrNull()
+
+        if (saved != null && saved.isNotEmpty()) {
+            return saved
+        }
+
+        // Sensible default 2-finger horizontal center tap when no points are saved yet
+        val dm = appContext.resources.displayMetrics
+        val cy = dm.heightPixels * 0.5f
+        return arrayOf(
+            floatArrayOf(dm.widthPixels * 0.33f, cy),
+            floatArrayOf(dm.widthPixels * 0.67f, cy),
+        )
+    }
+
+    fun hideMapper() {
+        stopRepeatLoop(showToast = false)
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { hideMapper() }
+            return
+        }
+        if (!isMapperVisible) return
+        isMapperVisible = false
+
+        markerViews.forEach { tv ->
+            runCatching { windowManager.removeView(tv) }
+        }
+        markerViews.clear()
+        markerParams.clear()
+
+        controlStrip?.let { strip ->
+            runCatching { windowManager.removeView(strip) }
+        }
+        controlStrip = null
+        stripParams = null
+        loopButton = null
+    }
+
+    private fun attachStripDragListener(strip: View, lp: WindowManager.LayoutParams) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        strip.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = lp.x
+                    initY = lp.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dm = appContext.resources.displayMetrics
+                    lp.x = initX + (event.rawX - touchX).toInt()
+                    lp.y = (initY + (event.rawY - touchY).toInt())
+                        .coerceIn(dp(16), (dm.heightPixels - dp(80)).coerceAtLeast(dp(16)))
+                    runCatching { windowManager.updateViewLayout(strip, lp) }
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun createActionLabel(
+        text: String,
+        colorHex: String,
+        contentDesc: String = text,
+        onClick: (View) -> Unit,
+    ): TextView {
+        return TextView(appContext).apply {
+            this.text = text
+            setTextColor(Color.parseColor(colorHex))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            gravity = Gravity.CENTER
+            minHeight = dp(48)
+            minWidth = dp(48)
+            setPadding(dp(7), dp(4), dp(7), dp(4))
+            contentDescription = contentDesc
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { view ->
+                val flag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    HapticFeedbackConstants.TEXT_HANDLE_MOVE
+                } else {
+                    HapticFeedbackConstants.CLOCK_TICK
+                }
+                view.performHapticFeedback(flag)
+                onClick(view)
+            }
+        }
+    }
+
+    private fun overlayWindowType(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+    private fun dp(value: Int): Int =
+        TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            value.toFloat(),
+            appContext.resources.displayMetrics,
+        ).toInt()
+
+    companion object {
+        private const val PREF_NAME = "jarvish_multitouch_points"
+        private const val KEY_POINTS_JSON = "points_json"
+        private const val MAX_POINTS = 5
+        private const val MARKER_SIZE_DP = 48
+        private const val DEFAULT_TAP_DURATION_MS = 60L
+        const val DEFAULT_LOOP_INTERVAL_MS = 1000L
+        private const val MIN_LOOP_INTERVAL_MS = 250L
+
+        @Volatile
+        private var instance: JarvishMultiTouchMapper? = null
+
+        @JvmStatic
+        fun getInstance(context: Context): JarvishMultiTouchMapper =
+            instance ?: synchronized(this) {
+                instance ?: JarvishMultiTouchMapper(context).also { instance = it }
+            }
+    }
+}

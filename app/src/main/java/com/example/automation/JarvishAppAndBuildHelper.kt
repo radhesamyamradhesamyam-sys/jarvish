@@ -97,6 +97,42 @@ class JarvishAppAndBuildHelper(context: Context) {
         return true
     }
 
+    /**
+     * Saves a code snippet cleanly into `filesDir/jarvish_workspace/` with a safe extension
+     * (zero broad storage permissions required).
+     */
+    fun saveCodeFile(
+        language: String,
+        code: String,
+        customFileName: String? = null,
+    ): File? {
+        val ext = when (language.trim().lowercase(Locale.ROOT)) {
+            "kotlin", "kt" -> "kt"
+            "java" -> "java"
+            "python", "py" -> "py"
+            "javascript", "js" -> "js"
+            "typescript", "ts" -> "ts"
+            "html", "htm" -> "html"
+            "css" -> "css"
+            "xml" -> "xml"
+            "json" -> "json"
+            "sql" -> "sql"
+            "bash", "sh" -> "sh"
+            else -> "txt"
+        }
+        val defaultName = "jarvish_snippet_${System.currentTimeMillis() % 10000}.$ext"
+        val safeName = sanitizeFileName(customFileName?.takeIf { it.isNotBlank() } ?: defaultName)
+        val workspaceDir = File(appContext.filesDir, WORKSPACE_DIR_NAME).apply { mkdirs() }
+        val target = File(workspaceDir, safeName).canonicalFile
+        val rootCanonical = workspaceDir.canonicalFile
+        if (!target.path.startsWith(rootCanonical.path + File.separator)) return null
+
+        return runCatching {
+            target.writeText(code, Charsets.UTF_8)
+            target
+        }.getOrNull()
+    }
+
     fun getStarterSnippet(templateType: String): Pair<String, String> {
         return when (templateType.lowercase(Locale.ROOT)) {
             TEMPLATE_PYTHON -> "jarvish_worker.py" to PYTHON_STARTER

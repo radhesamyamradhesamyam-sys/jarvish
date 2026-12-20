@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.background.JarvishTaskExecutor
 import com.example.services.JarvishAccessibilityService
+import com.example.services.JarvishNotifier
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -82,7 +83,8 @@ class JarvishMacroEngine(
     context: Context,
     private val appHelper: JarvishAppAndBuildHelper = JarvishAppAndBuildHelper(context),
 ) {
-    private val prefs: SharedPreferences = context.applicationContext
+    private val appContext = context.applicationContext
+    private val prefs: SharedPreferences = appContext
         .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     fun getAllMacros(): List<JarvishMacro> {
@@ -186,11 +188,18 @@ class JarvishMacroEngine(
             }
 
             val detail = if (notes.isNotEmpty()) notes.joinToString(", ") else "$completed/${macro.steps.size} steps"
+            val summary = "Macro '${macro.trigger}' complete ($detail), Sir."
+            JarvishNotifier.notifyTaskComplete(
+                context = appContext,
+                title = JarvishNotifier.DEFAULT_TITLE,
+                body = JarvishNotifier.DEFAULT_BODY,
+                playReadySound = true,
+            )
             MacroRunReport(
                 trigger = macro.trigger,
                 completedSteps = completed,
                 totalSteps = macro.steps.size,
-                summary = "Macro '${macro.trigger}' complete ($detail), Sir.",
+                summary = summary,
             )
         }
 

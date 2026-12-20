@@ -47,15 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.LearnedSkill
 import com.example.R
-import com.example.ui.theme.JarvishActionBlue
-import com.example.ui.theme.JarvishBackground
-import com.example.ui.theme.JarvishBorderLight
-import com.example.ui.theme.JarvishCyan
-import com.example.ui.theme.JarvishCyanSoft
-import com.example.ui.theme.JarvishEndRed
-import com.example.ui.theme.JarvishSurfaceVariant
-import com.example.ui.theme.JarvishTextPrimary
-import com.example.ui.theme.JarvishTextSecondary
+import com.example.ui.theme.JarvishHudColors
 
 @Composable
 fun LearnedSkillsSection(
@@ -66,6 +58,7 @@ fun LearnedSkillsSection(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
+    val palette = JarvishHudColors
     var triggerInput by remember { mutableStateOf("") }
     var actionInput by remember { mutableStateOf("") }
 
@@ -81,7 +74,7 @@ fun LearnedSkillsSection(
             Text(
                 text = stringResource(R.string.settings_skills_section),
                 style = MaterialTheme.typography.labelLarge,
-                color = JarvishTextSecondary,
+                color = palette.textSecondary,
             )
             if (skills.isNotEmpty()) {
                 TextButton(
@@ -93,7 +86,7 @@ fun LearnedSkillsSection(
                 ) {
                     Text(
                         text = stringResource(R.string.settings_skills_clear_all),
-                        color = JarvishEndRed,
+                        color = palette.danger,
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
@@ -102,8 +95,8 @@ fun LearnedSkillsSection(
 
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = JarvishSurfaceVariant,
-            border = BorderStroke(1.dp, JarvishBorderLight),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("settings_learned_skills_card"),
@@ -117,7 +110,7 @@ fun LearnedSkillsSection(
                 Text(
                     text = stringResource(R.string.settings_skills_desc),
                     style = MaterialTheme.typography.bodySmall,
-                    color = JarvishTextSecondary,
+                    color = palette.textSecondary,
                 )
 
                 OutlinedTextField(
@@ -127,12 +120,14 @@ fun LearnedSkillsSection(
                     placeholder = { Text(stringResource(R.string.settings_skills_trigger_hint)) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = JarvishCyan,
-                        unfocusedBorderColor = JarvishBorderLight,
-                        focusedContainerColor = JarvishBackground,
-                        unfocusedContainerColor = JarvishBackground,
-                        focusedTextColor = JarvishTextPrimary,
-                        unfocusedTextColor = JarvishTextPrimary,
+                        focusedBorderColor = palette.accentCyan,
+                        unfocusedBorderColor = palette.glassBorder,
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accentCyan,
+                        unfocusedLabelColor = palette.textSecondary,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -147,12 +142,14 @@ fun LearnedSkillsSection(
                     placeholder = { Text(stringResource(R.string.settings_skills_action_hint)) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = JarvishCyan,
-                        unfocusedBorderColor = JarvishBorderLight,
-                        focusedContainerColor = JarvishBackground,
-                        unfocusedContainerColor = JarvishBackground,
-                        focusedTextColor = JarvishTextPrimary,
-                        unfocusedTextColor = JarvishTextPrimary,
+                        focusedBorderColor = palette.accentCyan,
+                        unfocusedBorderColor = palette.glassBorder,
+                        focusedContainerColor = palette.background,
+                        unfocusedContainerColor = palette.background,
+                        focusedTextColor = palette.textPrimary,
+                        unfocusedTextColor = palette.textPrimary,
+                        focusedLabelColor = palette.accentCyan,
+                        unfocusedLabelColor = palette.textSecondary,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -174,8 +171,10 @@ fun LearnedSkillsSection(
                     enabled = triggerInput.isNotBlank() && actionInput.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = JarvishActionBlue,
-                        contentColor = JarvishBackground,
+                        containerColor = palette.accentCyan,
+                        contentColor = palette.background,
+                        disabledContainerColor = palette.accentSoft,
+                        disabledContentColor = palette.textMuted,
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -195,17 +194,17 @@ fun LearnedSkillsSection(
                     Text(
                         text = stringResource(R.string.settings_skills_empty),
                         style = MaterialTheme.typography.bodySmall,
-                        color = JarvishTextSecondary,
+                        color = palette.textSecondary,
                         modifier = Modifier.padding(top = 4.dp),
                     )
                 } else {
-                    HorizontalDivider(color = JarvishBorderLight)
+                    HorizontalDivider(color = palette.divider)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         skills.forEach { skill ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
-                                color = JarvishBackground,
-                                border = BorderStroke(1.dp, JarvishBorderLight),
+                                color = palette.background,
+                                border = BorderStroke(1.dp, palette.glassBorder),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("learned_skill_item_${skill.trigger.replace(' ', '_')}"),
@@ -220,13 +219,13 @@ fun LearnedSkillsSection(
                                         modifier = Modifier
                                             .size(34.dp)
                                             .clip(CircleShape)
-                                            .background(JarvishCyanSoft),
+                                            .background(palette.accentSoft),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.AutoAwesome,
                                             contentDescription = null,
-                                            tint = JarvishActionBlue,
+                                            tint = palette.accentCyan,
                                             modifier = Modifier.size(16.dp),
                                         )
                                     }
@@ -237,7 +236,7 @@ fun LearnedSkillsSection(
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = JarvishTextPrimary,
+                                            color = palette.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -245,7 +244,7 @@ fun LearnedSkillsSection(
                                         Text(
                                             text = "→ ${skill.action}",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = JarvishTextSecondary,
+                                            color = palette.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -262,7 +261,7 @@ fun LearnedSkillsSection(
                                         Icon(
                                             imageVector = Icons.Outlined.DeleteOutline,
                                             contentDescription = stringResource(R.string.settings_skills_delete_cd),
-                                            tint = JarvishEndRed,
+                                            tint = palette.danger,
                                             modifier = Modifier.size(20.dp),
                                         )
                                     }

@@ -133,10 +133,13 @@
     <string name="notif_screen_share_title">Jarvish is viewing your screen</string>
     <string name="notif_screen_share_text">Tap Stop Sharing anytime to end capture.</string>
     <string name="notif_action_stop_sharing">Stop Sharing</string>
-    <string name="notif_channel_core">Jarvish Background Service</string>
-    <string name="notif_core_title">Jarvish Active</string>
-    <string name="notif_core_text">Voice loop &amp; floating controls ready</string>
+    <string name="notif_channel_core">Jarvish Background Tasks</string>
+    <string name="notif_core_title">Jarvish task running</string>
+    <string name="notif_core_text">Active task in progress</string>
     <string name="notif_action_stop">Stop</string>
+    <string name="notif_channel_task_complete">Jarvish Task Alerts</string>
+    <string name="notif_channel_task_complete_desc">Dismissible alerts when a requested Jarvish task finishes</string>
+    <string name="notif_task_complete_default">Sir, aapka kaam complete ho gaya hai.</string>
     <string name="overlay_permission_prompt">Enable Display Over Other Apps to show the floating Jarvish orb.</string>
     <string name="overlay_action_enable">Enable</string>
     <string name="floating_orb_ask">Ask Jarvish</string>
@@ -207,4 +210,63 @@
     <string name="settings_macros_empty">No saved macros yet. Add a preset above to automate chained steps.</string>
     <string name="settings_macros_run_cd">Run macro</string>
     <string name="settings_macros_delete_cd">Delete macro</string>
+
+    <!-- Futuristic Holographic HUD & Dual Theme -->
+    <string name="hud_core_brand">J.A.R.V.I.S.H</string>
+    <string name="telemetry_online">ONLINE</string>
+    <string name="telemetry_memory_ready">MEMORY READY</string>
+    <string name="telemetry_voice_active">VOICE ACTIVE</string>
+    <string name="telemetry_voice_listening">LISTENING</string>
+    <string name="cd_toggle_hud_theme">Switch Pearl White and Obsidian HUD theme</string>
+    <string name="settings_theme_section">Display Theme</string>
+    <string name="settings_theme_pearl">Clean Pearl White</string>
+    <string name="settings_theme_pearl_sub">#FFFFFF · Crisp cyan glass accents</string>
+    <string name="settings_theme_obsidian">Stark Obsidian HUD</string>
+    <string name="settings_theme_obsidian_sub">#060B14 · Glowing neon cyan hologram</string>
+    <string name="settings_hands_free_wake_title">Voice Wake Monitor</string>
+    <string name="settings_hands_free_wake_desc">Automatically wake Jarvish on a clear nearby voice spike</string>
+    <string name="code_card_copy">Copy</string>
+    <string name="code_card_copied">Copied</string>
+    <string name="code_card_save">Save</string>
+    <string name="code_card_saved">Saved</string>
+    <string name="code_card_default_lang">CODE</string>
+    <string name="contacts_permission_denied">Contacts permission is needed to call or message by name.</string>
+
+    <!-- Notification Reader & Quick Reply -->
+    <string name="notif_listener_label">Jarvish Message Reader</string>
+    <string name="perm_notif_access_title">Notification Access</string>
+    <string name="perm_notif_access_desc">Reads WhatsApp/SMS aloud and enables quick-reply</string>
+
+    <!-- Offline OCR & Translator -->
+    <string name="action_scan_translate">Scan &amp; Translate</string>
+    <string name="action_scan_translate_desc">Offline camera OCR + Hindi–English translation</string>
+    <string name="attachment_ocr_label">Scan &amp; Translate</string>
+
+    <!-- Smart Clipboard Helper -->
+    <string name="clipboard_label_link">Copied Link</string>
+    <string name="clipboard_label_text">Copied Text</string>
+    <string name="clipboard_action_open">Open Link</string>
+    <string name="clipboard_action_summarize">Summarize</string>
+    <string name="clipboard_action_save">Save to Memory</string>
+    <string name="clipboard_dismiss_cd">Dismiss clipboard helper</string>
+    <string name="clipboard_saved_msg">Saved to Jarvish memory for your daily briefing</string>
+    <string name="clipboard_open_failed">Unable to open that link</string>
+
+    <!-- Multi-Touch Mapper Overlay -->
+    <string name="floating_orb_touch_mapper">Touch Map</string>
+    <string name="mapper_add_point">+ Point</string>
+    <string name="mapper_run">▶ Run</string>
+    <string name="mapper_loop">Loop</string>
+    <string name="mapper_stop">Stop</string>
+    <string name="mapper_loop_cd">Start repeat multi-touch loop</string>
+    <string name="mapper_stop_cd">Stop repeat multi-touch loop</string>
+    <string name="mapper_save">Save</string>
+    <string name="mapper_close_cd">Close Touch Mapper</string>
+
+    <!-- Windows PC Link -->
+    <string name="settings_pc_link_title">Windows PC Link (Wi-Fi)</string>
+    <string name="settings_pc_link_label">PC IP or URL</string>
+    <string name="settings_pc_link_hint">192.168.1.10:9090 or https://...</string>
+    <string name="settings_pc_link_test">Test PC</string>
+    <string name="settings_pc_link_testing">Connecting…</string>
 </resources>

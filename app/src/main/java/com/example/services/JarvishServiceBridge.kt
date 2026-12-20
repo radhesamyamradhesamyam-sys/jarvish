@@ -36,10 +36,25 @@ object JarvishServiceBridge {
     private val _isVoiceActive = MutableStateFlow(false)
     val isVoiceActive: StateFlow<Boolean> = _isVoiceActive.asStateFlow()
 
+    private val _requestedBrightness = MutableStateFlow<Float?>(null)
+    val requestedBrightness: StateFlow<Float?> = _requestedBrightness.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    fun setAppInForeground(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+    }
+
     var onMuteToggleRequested: ((Boolean) -> Unit)? = null
     var onStopScreenShareRequested: (() -> Unit)? = null
     var onVoiceAskRequested: (() -> Unit)? = null
     var onStopCoreRequested: (() -> Unit)? = null
+    var onContactsPermissionRequested: (() -> Unit)? = null
+
+    fun setRequestedBrightness(level: Float) {
+        _requestedBrightness.value = level.coerceIn(0.05f, 1.0f)
+    }
 
     fun setVoiceAmplitude(amplitude: Float) {
         _voiceAmplitude.value = amplitude.coerceIn(0f, 1f)
