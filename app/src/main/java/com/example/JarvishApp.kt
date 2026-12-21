@@ -66,6 +66,13 @@ class JarvishApp : Application() {
         )
     }
 
+    val appFactoryClient: com.example.automation.JarvishAppFactoryClient by lazy {
+        com.example.automation.JarvishAppFactoryClient(
+            context = this,
+            settingsManager = settingsManager,
+        )
+    }
+
     val masterOrchestrator: com.example.automation.JarvishMasterOrchestrator by lazy {
         com.example.automation.JarvishMasterOrchestrator(
             context = this,
@@ -82,8 +89,39 @@ class JarvishApp : Application() {
         com.example.services.JarvishMultiTouchMapper.getInstance(this)
     }
 
+    val biometricVault: com.example.security.JarvishBiometricVault by lazy {
+        com.example.security.JarvishBiometricVault(this)
+    }
+
+    val projectHub: com.example.automation.JarvishProjectAndDeviceHub by lazy {
+        com.example.automation.JarvishProjectAndDeviceHub(
+            context = this,
+            orchestrator = masterOrchestrator,
+            pcLink = pcLink,
+        )
+    }
+
+    val dailyActionsHelper: com.example.automation.JarvishDailyActionsHelper by lazy {
+        com.example.automation.JarvishDailyActionsHelper(this)
+    }
+
+    val screenActionPipeline: com.example.automation.JarvishScreenActionPipeline by lazy {
+        com.example.automation.JarvishScreenActionPipeline(
+            context = this,
+            appHelper = appAndBuildHelper,
+            macroEngine = macroEngine,
+            multiTouchMapper = multiTouchMapper,
+            dailyActionsHelper = dailyActionsHelper,
+            biometricVault = biometricVault,
+        )
+    }
+
     val visionAnalyzer: com.example.ai.JarvishVisionAnalyzer by lazy {
         com.example.ai.JarvishVisionAnalyzer(this)
+    }
+
+    val geminiBrain: com.example.core.JarvishGeminiBrain by lazy {
+        com.example.core.JarvishGeminiBrain(this)
     }
 
     val hybridBrain: JarvishHybridBrain by lazy {
@@ -99,8 +137,14 @@ class JarvishApp : Application() {
             smartBrain = smartBrain,
             systemExecutor = systemExecutor,
             visionAnalyzer = visionAnalyzer,
+            dailyActionsHelper = dailyActionsHelper,
             masterOrchestrator = masterOrchestrator,
             pcLink = pcLink,
+            appFactoryClient = appFactoryClient,
+            geminiBrain = geminiBrain,
+            biometricVault = biometricVault,
+            projectHub = projectHub,
+            screenActionPipeline = screenActionPipeline,
         )
     }
 }

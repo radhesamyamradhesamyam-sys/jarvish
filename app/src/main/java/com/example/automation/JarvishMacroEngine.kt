@@ -203,6 +203,144 @@ class JarvishMacroEngine(
             )
         }
 
+    fun isSaveMacroCommand(lower: String): Boolean =
+        SAVE_MACRO_PREFIX_REGEX.containsMatchIn(lower.trim())
+
+    fun isListMacrosCommand(lower: String): Boolean {
+        val clean = normalizeTrigger(lower)
+        return clean == "macros" ||
+            clean == "list macros" ||
+            clean == "show macros" ||
+            clean == "macros dikhao" ||
+            clean == "mere macros" ||
+            clean == "saved macros" ||
+            clean == "all macros" ||
+            clean.contains("macro list") ||
+            clean.contains("macros batao")
+    }
+
+    fun isDeleteMacroCommand(lower: String): Boolean =
+        DELETE_MACRO_PREFIX_REGEX.containsMatchIn(lower.trim())
+
+    /**
+     * Parses voice/text macro definitions such as:
+     * - "macro save karo Morning open chrome, wait 1000, copy link"
+     * - "save macro work: open youtube aur scroll down"
+     * - "macro save karo Gaming" (saves default preset if name matches or returns null with hint)
+     */
+    fun saveMacroFromCommand(rawCommand: String): JarvishMacro? {
+        val match = SAVE_MACRO_PREFIX_REGEX.find(rawCommand.trim()) ?: return null
+        val remainder = rawCommand.trim().substring(match.range.last + 1).trim()
+        if (remainder.isEmpty()) return null
+
+        val explicitSplit = remainder.split(Regex("[:=-]|\\b(?:steps|actions|karo|mein)\\b", RegexOption.IGNORE_CASE), limit = 2)
+        val candidateName: String
+        val rawStepsText: String
+
+        if (explicitSplit.size == 2 && explicitSplit[1].trim().isNotEmpty() && parseStepsText(explicitSplit[1]).isNotEmpty()) {
+            candidateName = explicitSplit[0].trim()
+            rawStepsText = explicitSplit[1].trim()
+        } else {
+            val actionSplit = FIRST_ACTION_REGEX.find(remainder)
+            if (actionSplit != null && actionSplit.range.first > 0) {
+                candidateName = remainder.substring(0, actionSplit.range.first).trim()
+                rawStepsText = remainder.substring(actionSplit.range.first).trim()
+            } else {
+                val lowerName = normalizeTrigger(remainder)
+                val preset = when {
+                    lowerName.contains("work") -> startWorkPreset()
+                    lowerName.contains("gam") -> gamingSetupPreset()
+                    else -> null
+                } ?: return null
+                return saveMacro(remainder, preset)
+            }
+        }
+
+        val steps = parseStepsText(rawStepsText)
+        if (candidateName.isBlank() || steps.isEmpty()) return null
+        return saveMacro(candidateName, steps)
+    }
+
+    fun deleteMacroFromCommand(rawCommand: String): String? {
+        val match = DELETE_MACRO_PREFIX_REGEX.find(rawCommand.trim()) ?: return null
+        val target = rawCommand.trim().substring(match.range.last + 1).trim()
+            .removeSuffix("hatao")
+            .removeSuffix("delete karo")
+            .trim()
+        if (target.isEmpty()) return null
+        return if (deleteMacro(target)) target else null
+    }
+
+    fun formatMacrosSummary(voiceMode: Boolean): String {
+        val macros = getAllMacros()
+        if (macros.isEmpty()) {
+            return "Sir, abhi koi macro saved nahi hai. Boliye: \"macro save karo Morning open chrome, scroll down\"."
+        }
+        return if (voiceMode) {
+            val names = macros.take(4).joinToString(", ") { it.trigger }
+            "Sir, ${macros.size} macros saved hain: $names."
+        } else {
+            buildString {
+                append("Sir, aapke saved macros (${macros.size}):\n")
+                macros.forEach { append("• ${it.trigger}: ${it.summary()}\n") }
+            }.trim()
+        }
+    }
+
+    private fun parseStepsText(rawSteps: String): List<MacroStep> {
+        val chunks = rawSteps.split(STEP_SEPARATOR_REGEX)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+
+        return chunks.mapNotNull { chunk ->
+            val lower = chunk.lowercase(Locale.ROOT).trim()
+            when {
+                lower.startsWith("open link") || lower.contains("link kholo") ->
+                    MacroStep(MacroActionType.OPEN_LINK)
+                lower.startsWith("copy link") || lower.contains("link copy") ->
+                    MacroStep(MacroActionType.COPY_LINK)
+                lower.startsWith("scroll down") || lower.contains("niche scroll") || lower.contains("neeche scroll") ->
+                    MacroStep(MacroActionType.SCROLL_DOWN)
+                lower.startsWith("scroll up") || lower.contains("upar scroll") ->
+                    MacroStep(MacroActionType.SCROLL_UP)
+                lower == "back" || lower == "go back" || lower == "piche jao" || lower == "peeche jao" ->
+                    MacroStep(MacroActionType.BACK)
+                lower == "home" || lower == "go home" || lower == "home jao" ->
+                    MacroStep(MacroActionType.HOME)
+                lower.startsWith("build") ->
+                    MacroStep(MacroActionType.BUILD_WORKSPACE, JarvishAppAndBuildHelper.TEMPLATE_COMPOSE)
+                lower.startsWith("wait ") || lower.startsWith("ruko ") || lower.startsWith("delay ") -> {
+                    val num = Regex("(\\d+)").find(lower)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 1000L
+                    val ms = if (lower.contains("sec") || lower.contains(" s")) num * 1000L else num
+                    MacroStep(MacroActionType.WAIT_MS, ms.coerceIn(50L, 10_000L).toString())
+                }
+                lower.startsWith("tap ") -> {
+                    val coords = Regex("(\\d+(?:\\.\\d+)?)\\s*[, ]\\s*(\\d+(?:\\.\\d+)?)").find(lower)
+                    if (coords != null) {
+                        MacroStep(MacroActionType.TAP_COORDS, "${coords.groupValues[1]},${coords.groupValues[2]}")
+                    } else null
+                }
+                lower.startsWith("click ") || lower.startsWith("press ") -> {
+                    val target = chunk.substringAfter(' ').trim()
+                    if (target.isNotEmpty()) MacroStep(MacroActionType.CLICK_TEXT, target) else null
+                }
+                lower.startsWith("type ") || lower.startsWith("likho ") -> {
+                    val target = chunk.substringAfter(' ').trim()
+                    if (target.isNotEmpty()) MacroStep(MacroActionType.TYPE_TEXT, target) else null
+                }
+                lower.startsWith("open ") || lower.startsWith("launch ") || lower.startsWith("start ") -> {
+                    val target = chunk.substringAfter(' ').trim()
+                    if (target.isNotEmpty()) MacroStep(MacroActionType.OPEN_APP, target) else null
+                }
+                lower.endsWith(" kholo") -> {
+                    val target = chunk.dropLast(" kholo".length).trim()
+                    if (target.isNotEmpty()) MacroStep(MacroActionType.OPEN_APP, target) else null
+                }
+                else -> null
+            }
+        }.take(MAX_STEPS_PER_MACRO)
+    }
+
     private fun parseMacro(trigger: String, rawJson: String): JarvishMacro? = runCatching {
         val arr = JSONArray(rawJson)
         val steps = (0 until arr.length()).mapNotNull { i ->
@@ -226,6 +364,19 @@ class JarvishMacroEngine(
         const val PREF_NAME = "jarvish_macros"
         private const val MAX_STEPS_PER_MACRO = 12
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val SAVE_MACRO_PREFIX_REGEX = Regex(
+            "^(?:macro\\s+save\\s+karo|save\\s+macro|new\\s+macro|create\\s+macro|naya\\s+macro\\s+banao|macro\\s+banao)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DELETE_MACRO_PREFIX_REGEX = Regex(
+            "^(?:macro\\s+delete\\s+karo|delete\\s+macro|remove\\s+macro|macro\\s+hatao)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val FIRST_ACTION_REGEX = Regex(
+            "\\b(?:open|launch|start|wait|delay|ruko|tap|click|press|type|likho|scroll|copy\\s+link|open\\s+link|back|home|build)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val STEP_SEPARATOR_REGEX = Regex(",|;|\\s+(?:aur|and|phir|then)\\s+|\\s*->\\s*", RegexOption.IGNORE_CASE)
 
         @JvmStatic
         fun startWorkPreset(): List<MacroStep> = listOf(

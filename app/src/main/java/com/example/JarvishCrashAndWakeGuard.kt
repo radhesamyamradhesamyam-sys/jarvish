@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -15,6 +17,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.automation.JarvishMasterOrchestrator
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -81,6 +84,46 @@ class JarvishCrashAndWakeGuard(context: Context) {
     }
 
     fun isMonitoring(): Boolean = isMonitoringFlag.get()
+
+    fun isNetworkAvailable(): Boolean = safeRun("isNetworkAvailable", false) {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@safeRun false
+        val network = cm.activeNetwork ?: return@safeRun false
+        val caps = cm.getNetworkCapabilities(network) ?: return@safeRun false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }
+
+    /**
+     * Executes any overlay, accessibility, or projection operation safely so unexpected
+     * system exceptions never crash Jarvish.
+     */
+    fun <T> safeRun(tag: String = TAG, fallback: T, block: () -> T): T {
+        return try {
+            block()
+        } catch (t: Throwable) {
+            Log.w(tag, "Safe guard caught error", t)
+            fallback
+        }
+    }
+
+    /**
+     * Automatically flushes queued offline orchestrator tasks whenever connectivity returns.
+     */
+    fun syncOfflineQueueIfOnline(
+        orchestrator: JarvishMasterOrchestrator,
+        onSynced: ((Int) -> Unit)? = null,
+    ) {
+        if (!isNetworkAvailable()) return
+        if (orchestrator.getQueuedOfflineJobs().isEmpty()) return
+        safeRun("JarvishOfflineSync", Unit) {
+            orchestrator.flushOfflineQueueAsync { flushedCount ->
+                if (flushedCount > 0) {
+                    mainHandler.post { onSynced?.invoke(flushedCount) }
+                }
+            }
+        }
+    }
 
     // 2. HANDS-FREE VOICE WAKE DETECTOR (Wakes SpeechRecognizer on nearby voice spike)
     @SuppressLint("MissingPermission")

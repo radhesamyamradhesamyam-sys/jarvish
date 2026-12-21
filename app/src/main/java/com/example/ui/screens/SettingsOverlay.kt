@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,20 +26,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +65,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.LearnedSkill
 import com.example.R
@@ -99,6 +111,15 @@ fun SettingsOverlay(
     pcLinkStatusOk: Boolean = false,
     onWindowsPcUrlChange: (String) -> Unit = {},
     onTestPcLink: () -> Unit = {},
+    appFactoryUrl: String = "",
+    factoryLastJobId: String? = null,
+    factoryStatusMessage: String? = null,
+    factoryStatusOk: Boolean = false,
+    isCheckingFactory: Boolean = false,
+    isPollingFactory: Boolean = false,
+    onAppFactoryUrlChange: (String) -> Unit = {},
+    onCheckFactoryStatus: () -> Unit = {},
+    onToggleFactoryAutoPoll: () -> Unit = {},
     onAddLearnedSkill: (String, String) -> Unit,
     onDeleteLearnedSkill: (String) -> Unit,
     onClearAllLearnedSkills: () -> Unit,
@@ -115,6 +136,14 @@ fun SettingsOverlay(
     onOpenNotificationSettings: () -> Unit,
     onClearHistory: () -> Unit,
     onClose: () -> Unit,
+    vaultUnlocked: Boolean = false,
+    vaultLabels: List<String> = emptyList(),
+    vaultStatusMessage: String? = null,
+    onUnlockVault: (() -> Unit)? = null,
+    onLockVault: (() -> Unit)? = null,
+    onSaveVaultEntry: ((String, String) -> Boolean)? = null,
+    onReadVaultEntry: ((String) -> String?)? = null,
+    onDeleteVaultEntry: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onClose)
@@ -127,7 +156,8 @@ fun SettingsOverlay(
             .fillMaxSize()
             .background(palette.background)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         // Header
         Row(
@@ -365,6 +395,19 @@ fun SettingsOverlay(
                 onTestPcLink = onTestPcLink,
             )
 
+            // Autonomous App-Factory Configuration & Auto-Polling
+            AppFactorySection(
+                factoryUrl = appFactoryUrl,
+                lastJobId = factoryLastJobId,
+                statusMessage = factoryStatusMessage,
+                statusOk = factoryStatusOk,
+                isChecking = isCheckingFactory,
+                isPolling = isPollingFactory,
+                onFactoryUrlChange = onAppFactoryUrlChange,
+                onCheckStatus = onCheckFactoryStatus,
+                onToggleAutoPoll = onToggleFactoryAutoPoll,
+            )
+
             // Self-Learning Skills (UshaLearningAndServer)
             LearnedSkillsSection(
                 skills = learnedSkills,
@@ -382,6 +425,20 @@ fun SettingsOverlay(
                 onDeleteMacro = onDeleteMacro,
                 onCreateStarterCode = onCreateStarterCode,
             )
+
+            // Biometric-Gated Encrypted Security Vault
+            if (onUnlockVault != null) {
+                SecurityVaultSection(
+                    unlocked = vaultUnlocked,
+                    labels = vaultLabels,
+                    statusMessage = vaultStatusMessage,
+                    onUnlock = onUnlockVault,
+                    onLock = { onLockVault?.invoke() },
+                    onSaveEntry = { label, value -> onSaveVaultEntry?.invoke(label, value) ?: false },
+                    onReadEntry = { label -> onReadVaultEntry?.invoke(label) },
+                    onDeleteEntry = { label -> onDeleteVaultEntry?.invoke(label) },
+                )
+            }
 
             // Local Storage
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -730,3 +787,386 @@ private fun PermissionRowCard(
         }
     }
 }
+
+@Composable
+private fun SecurityVaultSection(
+    unlocked: Boolean,
+    labels: List<String>,
+    statusMessage: String?,
+    onUnlock: () -> Unit,
+    onLock: () -> Unit,
+    onSaveEntry: (String, String) -> Boolean,
+    onReadEntry: (String) -> String?,
+    onDeleteEntry: (String) -> Unit,
+) {
+    val palette = JarvishHudColors
+    val haptic = LocalHapticFeedback.current
+    var newLabel by remember { mutableStateOf("") }
+    var newSecret by remember { mutableStateOf("") }
+    var revealedValues by remember(unlocked, labels) { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = stringResource(R.string.settings_vault_section),
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.textSecondary,
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, if (unlocked) palette.glassBorderStrong else palette.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_security_vault_card"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (unlocked) palette.successSoft else palette.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (unlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = if (unlocked) palette.success else palette.accentCyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(
+                                if (unlocked) R.string.settings_vault_unlocked else R.string.settings_vault_locked,
+                                labels.size,
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.textPrimary,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_vault_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                }
+
+                if (!statusMessage.isNullOrBlank()) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.accentCyan,
+                    )
+                }
+
+                if (!unlocked) {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUnlock()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accentCyan,
+                            contentColor = palette.background,
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_vault_unlock_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.LockOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(stringResource(R.string.settings_vault_unlock_btn))
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = newLabel,
+                        onValueChange = { newLabel = it },
+                        label = { Text(stringResource(R.string.settings_vault_label_hint)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_vault_label_input"),
+                    )
+                    OutlinedTextField(
+                        value = newSecret,
+                        onValueChange = { newSecret = it },
+                        label = { Text(stringResource(R.string.settings_vault_value_hint)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_vault_value_input"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = {
+                                if (onSaveEntry(newLabel, newSecret)) {
+                                    newLabel = ""
+                                    newSecret = ""
+                                }
+                            },
+                            enabled = newLabel.isNotBlank() && newSecret.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentCyan,
+                                contentColor = palette.background,
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_vault_save_button"),
+                        ) {
+                            Text(stringResource(R.string.settings_vault_save_btn))
+                        }
+                        TextButton(
+                            onClick = {
+                                revealedValues = emptyMap()
+                                onLock()
+                            },
+                            modifier = Modifier.testTag("settings_vault_lock_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_vault_lock_btn),
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = palette.divider)
+
+                    if (labels.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.settings_vault_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    } else {
+                        labels.forEach { label ->
+                            val revealed = revealedValues[label]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.textPrimary,
+                                    )
+                                    Text(
+                                        text = revealed ?: "••••••••",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        revealedValues = if (revealed != null) {
+                                            revealedValues - label
+                                        } else {
+                                            val value = onReadEntry(label)
+                                            if (value != null) revealedValues + (label to value) else revealedValues
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("settings_vault_reveal_$label"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (revealed != null) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = stringResource(R.string.settings_vault_reveal_cd),
+                                        tint = palette.accentCyan,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        revealedValues = revealedValues - label
+                                        onDeleteEntry(label)
+                                    },
+                                    modifier = Modifier.testTag("settings_vault_delete_$label"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = stringResource(R.string.settings_vault_delete_cd),
+                                        tint = palette.danger,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppFactorySection(
+    factoryUrl: String,
+    lastJobId: String?,
+    statusMessage: String?,
+    statusOk: Boolean,
+    isChecking: Boolean,
+    isPolling: Boolean,
+    onFactoryUrlChange: (String) -> Unit,
+    onCheckStatus: () -> Unit,
+    onToggleAutoPoll: () -> Unit,
+) {
+    val palette = JarvishHudColors
+    val haptic = LocalHapticFeedback.current
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = stringResource(R.string.settings_factory_section),
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.textSecondary,
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = palette.surfaceGlass,
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isPolling) palette.accentCyan else palette.glassBorder,
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_app_factory_card"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(if (isPolling) palette.successSoft else palette.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Build,
+                            contentDescription = null,
+                            tint = if (isPolling) palette.success else palette.accentCyan,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = stringResource(R.string.settings_factory_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                OutlinedTextField(
+                    value = factoryUrl,
+                    onValueChange = onFactoryUrlChange,
+                    label = { Text(stringResource(R.string.settings_factory_url_label)) },
+                    placeholder = { Text(stringResource(R.string.settings_factory_url_hint)) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_factory_url_input"),
+                )
+
+                if (!lastJobId.isNullOrBlank()) {
+                    Text(
+                        text = stringResource(R.string.settings_factory_last_job, lastJobId.take(12)),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCheckStatus()
+                        },
+                        enabled = !isChecking,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accentCyan,
+                            contentColor = palette.background,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_factory_check_button"),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isChecking) R.string.settings_factory_checking
+                                else R.string.settings_factory_check_btn,
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleAutoPoll()
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isPolling) palette.danger else palette.glassBorderStrong,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_factory_poll_button"),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (isPolling) R.string.settings_factory_stop_poll_btn
+                                else R.string.settings_factory_auto_poll_btn,
+                            ),
+                            color = if (isPolling) palette.danger else palette.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                if (!statusMessage.isNullOrBlank()) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (statusOk) palette.success else palette.danger,
+                    )
+                }
+            }
+        }
+    }
+}
+
+

@@ -1,7 +1,9 @@
 package com.example.services
 
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -48,9 +50,22 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
 
     private val markerViews = ArrayList<TextView>()
     private val markerParams = ArrayList<WindowManager.LayoutParams>()
+    private val markerRatios = ArrayList<Pair<Float, Float>>()
     private var controlStrip: LinearLayout? = null
     private var stripParams: WindowManager.LayoutParams? = null
     private var loopButton: TextView? = null
+    private var isConfigListenerRegistered = false
+
+    private val configCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            if (isMapperVisible) {
+                mainHandler.post { repositionOverlaysForCurrentBounds() }
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onLowMemory() = Unit
+    }
 
     @Volatile
     var isMapperVisible: Boolean = false
@@ -184,6 +199,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             return
         }
 
+        registerConfigCallbacks()
+
         // Load previously saved coordinates or start with 2 default draggable points
         if (!loadSavedPoints()) {
             addTouchPoint(dp(110), dp(420))
@@ -220,7 +237,10 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             }
         }
 
-        val metrics = appContext.resources.displayMetrics
+        val (screenW, screenH) = currentScreenBounds()
+        val markerIdx = markerViews.size
+        val clampedX = startX.coerceIn(0, (screenW - markerSizePx).coerceAtLeast(0))
+        val clampedY = startY.coerceIn(0, (screenH - markerSizePx).coerceAtLeast(0))
         val lp = WindowManager.LayoutParams(
             markerSizePx,
             markerSizePx,
@@ -230,8 +250,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = startX.coerceIn(0, (metrics.widthPixels - markerSizePx).coerceAtLeast(0))
-            y = startY.coerceIn(0, (metrics.heightPixels - markerSizePx).coerceAtLeast(0))
+            x = clampedX
+            y = clampedY
         }
 
         marker.setOnTouchListener(object : View.OnTouchListener {
@@ -241,7 +261,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             private var touchY = 0f
 
             override fun onTouch(v: View, event: MotionEvent): Boolean {
-                val dm = appContext.resources.displayMetrics
+                val (w, h) = currentScreenBounds()
+                val half = markerSizePx / 2f
                 return when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         initX = lp.x
@@ -252,9 +273,16 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
                     }
                     MotionEvent.ACTION_MOVE -> {
                         lp.x = (initX + (event.rawX - touchX).toInt())
-                            .coerceIn(0, (dm.widthPixels - markerSizePx).coerceAtLeast(0))
+                            .coerceIn(0, (w - markerSizePx).coerceAtLeast(0))
                         lp.y = (initY + (event.rawY - touchY).toInt())
-                            .coerceIn(0, (dm.heightPixels - markerSizePx).coerceAtLeast(0))
+                            .coerceIn(0, (h - markerSizePx).coerceAtLeast(0))
+                        synchronized(markerRatios) {
+                            if (markerIdx in markerRatios.indices) {
+                                markerRatios[markerIdx] =
+                                    ((lp.x + half) / w.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) to
+                                        ((lp.y + half) / h.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                            }
+                        }
                         runCatching { windowManager.updateViewLayout(marker, lp) }
                         true
                     }
@@ -267,6 +295,13 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             windowManager.addView(marker, lp)
             markerViews.add(marker)
             markerParams.add(lp)
+            val half = markerSizePx / 2f
+            synchronized(markerRatios) {
+                markerRatios.add(
+                    ((clampedX + half) / screenW.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) to
+                        ((clampedY + half) / screenH.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f),
+                )
+            }
         }
     }
 
@@ -275,13 +310,24 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
      */
     fun savePoints(): Int {
         val halfPx = dp(MARKER_SIZE_DP) / 2
+        val (w, h) = currentScreenBounds()
+        val safeW = w.coerceAtLeast(1).toFloat()
+        val safeH = h.coerceAtLeast(1).toFloat()
         val snapshot = synchronized(markerParams) { markerParams.map { it.x + halfPx to it.y + halfPx } }
         if (snapshot.isEmpty()) return 0
 
         return runCatching {
             val arr = JSONArray()
             snapshot.forEach { (cx, cy) ->
-                arr.put(JSONObject().put("x", cx).put("y", cy))
+                val xRatio = (cx / safeW).coerceIn(0f, 1f).toDouble()
+                val yRatio = (cy / safeH).coerceIn(0f, 1f).toDouble()
+                arr.put(
+                    JSONObject()
+                        .put("x", cx)
+                        .put("y", cy)
+                        .put("xRatio", xRatio)
+                        .put("yRatio", yRatio),
+                )
             }
             prefs.edit().putString(KEY_POINTS_JSON, arr.toString()).apply()
             mainHandler.post {
@@ -297,10 +343,21 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             val arr = JSONArray(raw)
             if (arr.length() == 0) return false
             val halfPx = dp(MARKER_SIZE_DP) / 2
+            val (w, h) = currentScreenBounds()
             val count = minOf(arr.length(), MAX_POINTS)
             for (i in 0 until count) {
                 val obj = arr.optJSONObject(i) ?: continue
-                addTouchPoint(obj.optInt("x") - halfPx, obj.optInt("y") - halfPx)
+                val cx = if (obj.has("xRatio")) {
+                    (obj.optDouble("xRatio", 0.5) * w).toInt()
+                } else {
+                    obj.optInt("x")
+                }
+                val cy = if (obj.has("yRatio")) {
+                    (obj.optDouble("yRatio", 0.5) * h).toInt()
+                } else {
+                    obj.optInt("y")
+                }
+                addTouchPoint(cx - halfPx, cy - halfPx)
             }
             markerViews.isNotEmpty()
         }.getOrDefault(false)
@@ -415,13 +472,24 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             }
         }
 
+        val (w, h) = currentScreenBounds()
         val saved = runCatching {
             val raw = prefs.getString(KEY_POINTS_JSON, null) ?: return@runCatching null
             val arr = JSONArray(raw)
             if (arr.length() == 0) return@runCatching null
             Array(minOf(arr.length(), MAX_POINTS)) { i ->
                 val obj = arr.getJSONObject(i)
-                floatArrayOf(obj.getDouble("x").toFloat(), obj.getDouble("y").toFloat())
+                val cx = if (obj.has("xRatio")) {
+                    (obj.optDouble("xRatio", 0.5) * w).toFloat()
+                } else {
+                    obj.optDouble("x", w * 0.5).toFloat()
+                }
+                val cy = if (obj.has("yRatio")) {
+                    (obj.optDouble("yRatio", 0.5) * h).toFloat()
+                } else {
+                    obj.optDouble("y", h * 0.5).toFloat()
+                }
+                floatArrayOf(cx, cy)
             }
         }.getOrNull()
 
@@ -430,12 +498,60 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
 
         // Sensible default 2-finger horizontal center tap when no points are saved yet
-        val dm = appContext.resources.displayMetrics
-        val cy = dm.heightPixels * 0.5f
+        val cy = h * 0.5f
         return arrayOf(
-            floatArrayOf(dm.widthPixels * 0.33f, cy),
-            floatArrayOf(dm.widthPixels * 0.67f, cy),
+            floatArrayOf(w * 0.33f, cy),
+            floatArrayOf(w * 0.67f, cy),
         )
+    }
+
+    private fun repositionOverlaysForCurrentBounds() {
+        val (w, h) = currentScreenBounds()
+        val markerSizePx = dp(MARKER_SIZE_DP)
+        val halfPx = markerSizePx / 2f
+        val maxX = (w - markerSizePx).coerceAtLeast(0)
+        val maxY = (h - markerSizePx).coerceAtLeast(0)
+
+        for (i in markerViews.indices) {
+            val lp = markerParams.getOrNull(i) ?: continue
+            val ratio = synchronized(markerRatios) { markerRatios.getOrNull(i) } ?: continue
+            lp.x = ((ratio.first * w) - halfPx).toInt().coerceIn(0, maxX)
+            lp.y = ((ratio.second * h) - halfPx).toInt().coerceIn(0, maxY)
+            runCatching { windowManager.updateViewLayout(markerViews[i], lp) }
+        }
+
+        val strip = controlStrip
+        val sp = stripParams
+        if (strip != null && sp != null) {
+            sp.y = sp.y.coerceIn(dp(16), (h - dp(80)).coerceAtLeast(dp(16)))
+            runCatching { windowManager.updateViewLayout(strip, sp) }
+        }
+    }
+
+    private fun currentScreenBounds(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width().coerceAtLeast(1) to bounds.height().coerceAtLeast(1)
+        } else {
+            val dm = appContext.resources.displayMetrics
+            dm.widthPixels.coerceAtLeast(1) to dm.heightPixels.coerceAtLeast(1)
+        }
+    }
+
+    private fun registerConfigCallbacks() {
+        if (!isConfigListenerRegistered) {
+            runCatching {
+                appContext.registerComponentCallbacks(configCallbacks)
+                isConfigListenerRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterConfigCallbacks() {
+        if (isConfigListenerRegistered) {
+            runCatching { appContext.unregisterComponentCallbacks(configCallbacks) }
+            isConfigListenerRegistered = false
+        }
     }
 
     fun hideMapper() {
@@ -444,6 +560,7 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             mainHandler.post { hideMapper() }
             return
         }
+        unregisterConfigCallbacks()
         if (!isMapperVisible) return
         isMapperVisible = false
 
@@ -452,6 +569,7 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
         markerViews.clear()
         markerParams.clear()
+        synchronized(markerRatios) { markerRatios.clear() }
 
         controlStrip?.let { strip ->
             runCatching { windowManager.removeView(strip) }

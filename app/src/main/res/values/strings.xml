@@ -136,6 +136,10 @@
     <string name="notif_channel_core">Jarvish Background Tasks</string>
     <string name="notif_core_title">Jarvish task running</string>
     <string name="notif_core_text">Active task in progress</string>
+    <string name="notif_channel_bg_project">Jarvish Background Projects</string>
+    <string name="notif_bg_project_title">Jarvish Background Engine</string>
+    <string name="notif_bg_project_text">Running project tasks even with screen off</string>
+    <string name="notif_bg_project_count">Running %1$d background task(s) with screen off</string>
     <string name="notif_action_stop">Stop</string>
     <string name="notif_channel_task_complete">Jarvish Task Alerts</string>
     <string name="notif_channel_task_complete_desc">Dismissible alerts when a requested Jarvish task finishes</string>
@@ -150,6 +154,7 @@
     <string name="floating_orb_close">Close</string>
     <string name="floating_orb_add">Attachments</string>
     <string name="floating_orb_screen_share">Screen Share</string>
+    <string name="floating_orb_screen_vision">Screen Vision</string>
     <string name="floating_orb_camera">Camera</string>
     <string name="floating_orb_photos">Photos</string>
     <string name="floating_orb_collapse">Collapse floating bar</string>
@@ -269,4 +274,46 @@
     <string name="settings_pc_link_hint">192.168.1.10:9090 or https://...</string>
     <string name="settings_pc_link_test">Test PC</string>
     <string name="settings_pc_link_testing">Connecting…</string>
+
+    <!-- Google Sign-In & Firebase Cloud Sync -->
+    <string name="auth_title">Sign in to Jarvish</string>
+    <string name="auth_subtitle">Sync your conversations securely with Google and unlock cloud intelligence.</string>
+    <string name="auth_google_button">Sign in with Google</string>
+    <string name="auth_signing_in">Signing in…</string>
+    <string name="settings_account_section">Cloud Account</string>
+    <string name="settings_account_synced">Synced with Firebase</string>
+    <string name="settings_account_sign_out">Sign out</string>
+
+    <!-- Biometric Security Vault -->
+    <string name="settings_vault_section">Security Vault (Biometric)</string>
+    <string name="settings_vault_desc">AES-256-GCM encrypted on-device storage guarded by fingerprint, face, or screen lock.</string>
+    <string name="settings_vault_locked">Locked · %1$d saved entries</string>
+    <string name="settings_vault_unlocked">Unlocked · %1$d saved entries</string>
+    <string name="settings_vault_unlock_btn">Unlock Vault</string>
+    <string name="settings_vault_lock_btn">Lock</string>
+    <string name="settings_vault_label_hint">Entry label (e.g. GitHub Token)</string>
+    <string name="settings_vault_value_hint">Secret value</string>
+    <string name="settings_vault_save_btn">Save Encrypted</string>
+    <string name="settings_vault_empty">No encrypted entries stored yet.</string>
+    <string name="settings_vault_reveal_cd">Show or hide secret value</string>
+    <string name="settings_vault_delete_cd">Delete vault entry</string>
+
+    <!-- Emotion Mood Badges & AI Readiness -->
+    <string name="mood_happy">HAPPY</string>
+    <string name="mood_caring">CARING</string>
+    <string name="mood_excited">EXCITED</string>
+    <string name="mood_serious">SERIOUS</string>
+    <string name="ai_status_ready">AI Ready</string>
+    <string name="ai_status_local">Local Mode</string>
+
+    <!-- Autonomous App-Factory Card -->
+    <string name="settings_factory_section">Autonomous App-Factory</string>
+    <string name="settings_factory_desc">Optional dedicated URL for server/app_factory.py. Leave blank to reuse Companion Server URL.</string>
+    <string name="settings_factory_url_label">App-Factory URL (optional)</string>
+    <string name="settings_factory_url_hint">https://your-factory.onrender.com</string>
+    <string name="settings_factory_check_btn">Check Build</string>
+    <string name="settings_factory_checking">Checking…</string>
+    <string name="settings_factory_auto_poll_btn">Auto-Poll</string>
+    <string name="settings_factory_stop_poll_btn">Stop Poll</string>
+    <string name="settings_factory_last_job">Last job: %1$s</string>
 </resources>

@@ -48,6 +48,16 @@ class JarvishCloudOrbView @JvmOverloads constructor(
             }
         }
 
+    var emotion: String = "NEUTRAL"
+        set(value) {
+            val normalized = value.trim().uppercase().ifEmpty { "NEUTRAL" }
+            if (field != normalized) {
+                field = normalized
+                rebuildShaders()
+                invalidate()
+            }
+        }
+
     private var targetAmplitude: Float = 0f
     private var smoothedAmplitude: Float = 0f
     private var phase: Float = 0f
@@ -170,48 +180,81 @@ class JarvishCloudOrbView @JvmOverloads constructor(
                 floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
             )
         } else {
-            // Luminous bottom atmospheric base gradient (sky blue -> royal blue -> transparent top)
+            val paletteColors: IntArray = when (emotion) {
+                "EXCITED" -> intArrayOf(
+                    Color.argb(195, 245, 158, 11),
+                    Color.argb(120, 251, 191, 36),
+                    Color.argb(220, 249, 115, 22),
+                    Color.argb(100, 253, 186, 116),
+                    Color.argb(210, 234, 179, 8),
+                    Color.argb(115, 254, 240, 138),
+                    Color.argb(180, 244, 114, 182),
+                    Color.argb(105, 251, 207, 232),
+                )
+                "HAPPY" -> intArrayOf(
+                    Color.argb(185, 20, 184, 166),
+                    Color.argb(115, 56, 189, 248),
+                    Color.argb(215, 16, 185, 129),
+                    Color.argb(95, 110, 231, 183),
+                    Color.argb(200, 6, 182, 212),
+                    Color.argb(110, 103, 232, 249),
+                    Color.argb(170, 59, 130, 246),
+                    Color.argb(100, 191, 219, 254),
+                )
+                "CARING" -> intArrayOf(
+                    Color.argb(180, 244, 114, 182),
+                    Color.argb(110, 251, 146, 60),
+                    Color.argb(205, 236, 72, 153),
+                    Color.argb(95, 249, 168, 212),
+                    Color.argb(190, 192, 132, 252),
+                    Color.argb(105, 233, 213, 255),
+                    Color.argb(175, 253, 186, 116),
+                    Color.argb(105, 254, 215, 170),
+                )
+                "SERIOUS" -> intArrayOf(
+                    Color.argb(195, 55, 48, 163),
+                    Color.argb(115, 30, 64, 175),
+                    Color.argb(215, 67, 56, 202),
+                    Color.argb(100, 99, 102, 241),
+                    Color.argb(205, 30, 58, 138),
+                    Color.argb(105, 71, 85, 105),
+                    Color.argb(170, 109, 40, 217),
+                    Color.argb(95, 167, 139, 250),
+                )
+                else -> intArrayOf(
+                    Color.argb(185, 59, 130, 246),
+                    Color.argb(110, 56, 189, 248),
+                    Color.argb(215, 14, 165, 233),
+                    Color.argb(90, 56, 189, 248),
+                    Color.argb(200, 37, 99, 235),
+                    Color.argb(105, 96, 165, 250),
+                    Color.argb(175, 196, 181, 253),
+                    Color.argb(115, 251, 207, 232),
+                )
+            }
+
             auroraBasePaint.shader = LinearGradient(
                 0f,
                 bodyRect.bottom,
                 0f,
                 bodyRect.top + bodyRect.height() * 0.35f,
-                intArrayOf(
-                    Color.argb(185, 59, 130, 246),
-                    Color.argb(110, 56, 189, 248),
-                    Color.TRANSPARENT,
-                ),
+                intArrayOf(paletteColors[0], paletteColors[1], Color.TRANSPARENT),
                 floatArrayOf(0f, 0.42f, 1f),
                 Shader.TileMode.CLAMP,
             )
-            // Left cyan-azure cloud wisp
             mistLeftPaint.shader = RadialGradient(
                 0f, 0f, minDim * 0.58f,
-                intArrayOf(
-                    Color.argb(215, 14, 165, 233),
-                    Color.argb(90, 56, 189, 248),
-                    Color.TRANSPARENT,
-                ),
+                intArrayOf(paletteColors[2], paletteColors[3], Color.TRANSPARENT),
                 floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP,
             )
-            // Center deep royal blue luminous puff
             mistCenterPaint.shader = RadialGradient(
                 0f, 0f, minDim * 0.62f,
-                intArrayOf(
-                    Color.argb(200, 37, 99, 235),
-                    Color.argb(105, 96, 165, 250),
-                    Color.TRANSPARENT,
-                ),
+                intArrayOf(paletteColors[4], paletteColors[5], Color.TRANSPARENT),
                 floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP,
             )
-            // Right delicate lavender-rose/warm prismatic wisp (matches screenshots!)
             mistRightPaint.shader = RadialGradient(
                 0f, 0f, minDim * 0.54f,
-                intArrayOf(
-                    Color.argb(175, 196, 181, 253),
-                    Color.argb(115, 251, 207, 232),
-                    Color.TRANSPARENT,
-                ),
+                intArrayOf(paletteColors[6], paletteColors[7], Color.TRANSPARENT),
                 floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP,
             )
         }

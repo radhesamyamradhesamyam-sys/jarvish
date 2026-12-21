@@ -60,6 +60,7 @@ class JarvishFloatingOverlayService : Service() {
     private var screenShareButton: ImageButton? = null
     private var micButton: ImageButton? = null
     private var popupScreenShareIcon: ImageView? = null
+    private var popupScreenShareLabel: TextView? = null
 
     private var isExpanded = false
     private var isPopupVisible = false
@@ -67,6 +68,8 @@ class JarvishFloatingOverlayService : Service() {
     private var screenHeight = 0
     private var savedX = 0
     private var savedY = 0
+    private var savedXRatio = 0.85f
+    private var savedYRatio = 0.78f
 
     private val decelerate = DecelerateInterpolator()
 
@@ -106,9 +109,11 @@ class JarvishFloatingOverlayService : Service() {
         super.onConfigurationChanged(newConfig)
         updateScreenBounds()
         val root = rootContainer ?: return
+        val maxX = (screenWidth - dp(ORB_SIZE_DP)).coerceAtLeast(0)
+        val maxY = (screenHeight - dp(96)).coerceAtLeast(dp(24))
+        savedX = (savedXRatio * screenWidth).toInt().coerceIn(0, maxX)
+        savedY = (savedYRatio * screenHeight).toInt().coerceIn(dp(24), maxY)
         if (!isExpanded) {
-            savedX = savedX.coerceIn(0, (screenWidth - dp(ORB_SIZE_DP)).coerceAtLeast(0))
-            savedY = savedY.coerceIn(dp(24), (screenHeight - dp(96)).coerceAtLeast(dp(24)))
             layoutParams.x = savedX
             layoutParams.y = savedY
             runCatching { windowManager.updateViewLayout(root, layoutParams) }
@@ -246,7 +251,7 @@ class JarvishFloatingOverlayService : Service() {
             },
         )
 
-        // 2. Screen Share Button -> Real MediaProjection Consent / Stop
+        // 2. Screen Share / Screen Vision Button -> Instant Screen Vision while sharing, else MediaProjection consent
         val shareBtn = createCircleButton(
             iconRes = R.drawable.ic_orb_screen_share,
             contentDesc = getString(R.string.floating_orb_screen_share),
@@ -255,8 +260,7 @@ class JarvishFloatingOverlayService : Service() {
         ) {
             hidePlusPopup()
             if (JarvishServiceBridge.isScreenSharing.value) {
-                JarvishScreenCaptureService.stop(this)
-                JarvishServiceBridge.onStopScreenShareRequested?.invoke()
+                JarvishCoreService.askScreenVision(this)
             } else {
                 dispatchAppAction(OVERLAY_ACTION_SCREEN_SHARE)
                 collapseToMinimizedCircle()
@@ -355,6 +359,7 @@ class JarvishFloatingOverlayService : Service() {
             }
         }
         popupScreenShareIcon = shareItem.findViewWithTag(TAG_POPUP_ICON)
+        popupScreenShareLabel = shareItem.findViewWithTag(TAG_POPUP_LABEL)
         sheet.addView(shareItem)
 
         sheet.addView(
@@ -417,6 +422,7 @@ class JarvishFloatingOverlayService : Service() {
         circleFrame.addView(icon, FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER))
 
         val tv = TextView(this).apply {
+            tag = TAG_POPUP_LABEL
             text = label
             setTextColor(Color.parseColor("#111827"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -535,6 +541,8 @@ class JarvishFloatingOverlayService : Service() {
                     layoutParams.y = nextY
                     savedX = nextX
                     savedY = nextY
+                    savedXRatio = (nextX.toFloat() / screenWidth.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    savedYRatio = (nextY.toFloat() / screenHeight.coerceAtLeast(1)).coerceIn(0f, 1f)
                     rootContainer?.let { root ->
                         runCatching { windowManager.updateViewLayout(root, layoutParams) }
                     }
@@ -687,10 +695,19 @@ class JarvishFloatingOverlayService : Service() {
             }
         }
         serviceScope.launch {
+            JarvishServiceBridge.liveEmotion.collectLatest { emotion ->
+                minimizedOrb?.emotion = emotion
+                centerExpandedOrb?.emotion = emotion
+            }
+        }
+        serviceScope.launch {
             JarvishServiceBridge.isScreenSharing.collectLatest { sharing ->
                 minimizedOrb?.isScreenSharing = sharing
                 centerExpandedOrb?.isScreenSharing = sharing
                 screenShareButton?.apply {
+                    contentDescription = getString(
+                        if (sharing) R.string.floating_orb_screen_vision else R.string.floating_orb_screen_share,
+                    )
                     setColorFilter(if (sharing) Color.WHITE else Color.parseColor("#111827"))
                     background = makeCircleRipple(
                         if (sharing) Color.parseColor("#00B4D8") else Color.argb(248, 255, 255, 255),
@@ -698,6 +715,9 @@ class JarvishFloatingOverlayService : Service() {
                 }
                 popupScreenShareIcon?.setColorFilter(
                     if (sharing) Color.parseColor("#00B4D8") else Color.parseColor("#111827"),
+                )
+                popupScreenShareLabel?.text = getString(
+                    if (sharing) R.string.floating_orb_stop_share else R.string.floating_orb_screen_share,
                 )
             }
         }
@@ -759,6 +779,7 @@ class JarvishFloatingOverlayService : Service() {
         screenShareButton = null
         micButton = null
         popupScreenShareIcon = null
+        popupScreenShareLabel = null
         JarvishServiceBridge.setVoiceAmplitude(0f)
         JarvishServiceBridge.setVoiceActive(false)
         JarvishServiceBridge.setOverlayVisible(false)
@@ -768,6 +789,7 @@ class JarvishFloatingOverlayService : Service() {
     companion object {
         private const val ORB_SIZE_DP = 66
         private const val TAG_POPUP_ICON = "popup_icon"
+        private const val TAG_POPUP_LABEL = "popup_label"
 
         const val ACTION_STOP = "com.example.action.OVERLAY_STOP"
         const val ACTION_EXPAND = "com.example.action.OVERLAY_EXPAND"

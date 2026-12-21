@@ -83,9 +83,15 @@ class WindowsPCWorker(BaseHTTPRequestHandler):
                     cwd=PROJECT_DIR,
                     shell=False,
                 )
-                reply = "Windows PC par APK build shuru ho gaya hai Sir."
+                reply = "Ji Sir, Windows PC par APK build shuru kar diya gaya hai."
+        elif "chrome" in cmd:
+            subprocess.Popen(["cmd", "/c", "start", "", "chrome"], shell=False)
+            reply = "Sir, Windows par Chrome khol diya hai."
+        elif "code" in cmd or "studio" in cmd:
+            subprocess.Popen(["cmd", "/c", "start", "", "code"], shell=False)
+            reply = "Sir, Windows par code editor khol diya hai."
         else:
-            reply = f"Windows PC ne command receive kiya: {cmd_text}"
+            reply = f"Windows PC online hai Sir. Command mila: {cmd_text}"
 
         self._send_json(200, {"reply": reply})
 

@@ -89,6 +89,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -106,6 +107,7 @@ import java.util.Locale
 @Composable
 fun JarvishTopBar(
     isHudDarkMode: Boolean,
+    isAiReady: Boolean = false,
     onToggleTheme: () -> Unit,
     onMenuClick: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -139,7 +141,7 @@ fun JarvishTopBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f),
         ) {
-            JarvishMiniCore(size = 24.dp)
+            JarvishMiniCloudOrb(size = 24.dp)
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = stringResource(R.string.app_name),
@@ -151,6 +153,32 @@ fun JarvishTopBar(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            Spacer(modifier = Modifier.width(8.dp))
+            val statusColor = if (isAiReady) Color(0xFF10B981) else Color(0xFFF59E0B)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = statusColor.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(if (isAiReady) R.string.ai_status_ready else R.string.ai_status_local),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusColor,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
 
         // Instant Clean Pearl White <-> Stark Obsidian HUD Mode toggle
@@ -360,7 +388,7 @@ fun JarvishMessageList(
                             .size(28.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        JarvishMiniCore(size = 24.dp)
+                        JarvishMiniCloudOrb(size = 24.dp)
                     }
 
                     Spacer(modifier = Modifier.width(10.dp))
@@ -516,7 +544,7 @@ fun JarvishMessageList(
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    JarvishMiniCore(size = 22.dp)
+                    JarvishMiniCloudOrb(size = 22.dp)
                     Spacer(modifier = Modifier.width(12.dp))
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
@@ -533,6 +561,50 @@ fun JarvishMessageList(
             }
         }
     }
+}
+
+@Composable
+private fun JarvishMiniCloudOrb(
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val accentColor = MaterialTheme.colorScheme.secondary
+    val glowColor = MaterialTheme.colorScheme.primaryContainer
+    Box(
+        modifier = modifier
+            .size(size)
+            .drawWithCache {
+                val radius = this.size.minDimension / 2f
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val cloudBrush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White,
+                        glowColor.copy(alpha = 0.85f),
+                        primaryColor.copy(alpha = 0.62f),
+                        accentColor.copy(alpha = 0.28f),
+                    ),
+                    center = Offset(center.x - radius * 0.22f, center.y - radius * 0.22f),
+                    radius = radius * 1.15f,
+                )
+                val ringBrush = Brush.linearGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = 0.72f),
+                        accentColor.copy(alpha = 0.45f),
+                        Color.White.copy(alpha = 0.85f),
+                    ),
+                )
+                onDrawBehind {
+                    drawCircle(brush = cloudBrush, radius = radius * 0.94f, center = center)
+                    drawCircle(
+                        brush = ringBrush,
+                        radius = radius * 0.94f,
+                        center = center,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = radius * 0.14f),
+                    )
+                }
+            },
+    )
 }
 
 @Composable

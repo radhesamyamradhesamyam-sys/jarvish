@@ -75,6 +75,14 @@ class UshaSettingsManager(context: Context) {
     fun getWindowsPcUrl(): String =
         prefs.getString(KEY_WINDOWS_PC_URL, "") ?: ""
 
+    // 5c. Optional dedicated Autonomous App-Factory URL (falls back to Companion Server URL if blank)
+    fun setFactoryUrl(url: String) {
+        prefs.edit().putString(KEY_FACTORY_URL, url.trim()).apply()
+    }
+
+    fun getFactoryUrl(): String =
+        prefs.getString(KEY_FACTORY_URL, "") ?: ""
+
     // 6. Dual-Theme Futuristic Glass Mode (Clean Pearl White vs Stark Obsidian HUD)
     fun setHudDarkMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_HUD_DARK_MODE, enabled).apply()
@@ -101,6 +109,7 @@ class UshaSettingsManager(context: Context) {
         private const val KEY_SERVER_URL = "companion_server_url"
         private const val KEY_SERVER_TOKEN = "companion_server_token"
         private const val KEY_WINDOWS_PC_URL = "windows_pc_url"
+        private const val KEY_FACTORY_URL = "app_factory_url"
         private const val KEY_HUD_DARK_MODE = "hud_dark_mode"
         private const val KEY_HANDS_FREE_WAKE = "hands_free_wake"
 

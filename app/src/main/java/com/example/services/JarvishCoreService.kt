@@ -68,6 +68,16 @@ class JarvishCoreService : Service() {
                 }
                 return START_NOT_STICKY
             }
+            ACTION_SCREEN_VISION -> {
+                if (promoteToForegroundSafely()) {
+                    JarvishServiceBridge.setCoreServiceRunning(true)
+                    ensureBackgroundVoiceReady()
+                    runScreenVisionAnalysis()
+                } else {
+                    stopAllAndSelf()
+                }
+                return START_NOT_STICKY
+            }
             ACTION_START -> {
                 val activeTask = intent.getBooleanExtra(EXTRA_ACTIVE_TASK, false)
                 val activeScreenShare = JarvishServiceBridge.isScreenSharing.value
@@ -253,6 +263,29 @@ class JarvishCoreService : Service() {
         }
     }
 
+    private fun runScreenVisionAnalysis() {
+        val app = application as? JarvishApp ?: return
+        mainHandler.removeCallbacks(wakeRearmRunnable)
+        app.crashAndWakeGuard.stopWakeMonitor()
+        JarvishServiceBridge.setVoiceActive(true)
+        JarvishServiceBridge.setVoiceAmplitude(0.45f)
+        serviceScope.launch {
+            val lang = app.settingsManager.getVoiceLanguage()
+            val result = app.hybridBrain.process(
+                userInput = "read my screen",
+                languageTag = lang,
+                isVoiceMode = true,
+            )
+            JarvishTaskExecutor.runOnMain {
+                voiceLoopController?.speakReply(
+                    text = result.replyText,
+                    localeTag = lang,
+                    utteranceId = "vision_${System.currentTimeMillis()}",
+                )
+            }
+        }
+    }
+
     private fun buildNotification(): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -344,6 +377,7 @@ class JarvishCoreService : Service() {
         const val ACTION_START = "com.example.action.CORE_SERVICE_START"
         const val ACTION_STOP = "com.example.action.CORE_SERVICE_STOP"
         const val ACTION_ASK_VOICE = "com.example.action.CORE_SERVICE_ASK_VOICE"
+        const val ACTION_SCREEN_VISION = "com.example.action.CORE_SERVICE_SCREEN_VISION"
         const val EXTRA_ACTIVE_TASK = "com.example.extra.CORE_SERVICE_ACTIVE_TASK"
 
         @JvmStatic
@@ -364,6 +398,14 @@ class JarvishCoreService : Service() {
         fun askVoice(context: Context) {
             val intent = Intent(context, JarvishCoreService::class.java).apply {
                 action = ACTION_ASK_VOICE
+            }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
+        }
+
+        @JvmStatic
+        fun askScreenVision(context: Context) {
+            val intent = Intent(context, JarvishCoreService::class.java).apply {
+                action = ACTION_SCREEN_VISION
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
         }

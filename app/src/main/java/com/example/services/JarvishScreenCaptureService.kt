@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -81,7 +82,11 @@ class JarvishScreenCaptureService : Service() {
                     stopCaptureAndSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundCompliant()
+                val fgsOk = startForegroundCompliant()
+                if (!fgsOk) {
+                    stopCaptureAndSelf()
+                    return START_NOT_STICKY
+                }
                 startProjection(resultCode, data)
             }
             else -> {
@@ -102,81 +107,102 @@ class JarvishScreenCaptureService : Service() {
         }
     }
 
-    private fun startForegroundCompliant() {
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasMic = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.RECORD_AUDIO,
-            ) == PackageManager.PERMISSION_GRANTED
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        runCatching {
+            computeScaledScreenSize()
+            Log.i(TAG, "Display configuration updated (${captureWidth}x${captureHeight})")
+        }.onFailure { err ->
+            Log.w(TAG, "Unable to update capture dimensions on rotation", err)
+        }
+    }
 
-            val serviceTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+    private fun startForegroundCompliant(): Boolean {
+        return try {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+
+                val serviceTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                }
+                startForeground(NOTIFICATION_ID, notification, serviceTypes)
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                startForeground(NOTIFICATION_ID, notification)
             }
-            startForeground(NOTIFICATION_ID, notification, serviceTypes)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to enter foreground for screen share", t)
+            false
         }
     }
 
     private fun startProjection(resultCode: Int, data: Intent) {
-        stopProjectionOnly()
-        computeScaledScreenSize()
+        try {
+            stopProjectionOnly()
+            computeScaledScreenSize()
 
-        val thread = HandlerThread("JarvishScreenCaptureThread").apply { start() }
-        captureThread = thread
-        captureHandler = Handler(thread.looper)
+            val thread = HandlerThread("JarvishScreenCaptureThread").apply { start() }
+            captureThread = thread
+            captureHandler = Handler(thread.looper)
 
-        val projectionManager =
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = projectionManager.getMediaProjection(resultCode, data)
-        if (projection == null) {
-            Log.e(TAG, "getMediaProjection returned null")
-            stopCaptureAndSelf()
-            return
-        }
-
-        mediaProjection = projection
-        projection.registerCallback(projectionCallback, captureHandler)
-
-        val reader = ImageReader.newInstance(
-            captureWidth,
-            captureHeight,
-            PixelFormat.RGBA_8888,
-            2,
-        )
-        imageReader = reader
-
-        reader.setOnImageAvailableListener({ ir ->
-            val now = System.currentTimeMillis()
-            val lastTs = JarvishServiceBridge.lastFrameTimestamp.value
-            if (now - lastTs >= MIN_FRAME_INTERVAL_MS) {
-                extractJpegFromReader(ir, JPEG_QUALITY)?.let { bytes ->
-                    JarvishServiceBridge.publishFrame(bytes)
-                }
-            } else {
-                // Drain buffer quickly so VirtualDisplay stays fresh
-                runCatching { ir.acquireLatestImage()?.close() }
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val projection = projectionManager.getMediaProjection(resultCode, data)
+            if (projection == null) {
+                Log.e(TAG, "getMediaProjection returned null")
+                stopCaptureAndSelf()
+                return
             }
-        }, captureHandler)
 
-        virtualDisplay = projection.createVirtualDisplay(
-            "JarvishScreenCapture",
-            captureWidth,
-            captureHeight,
-            captureDensity,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            captureHandler,
-        )
+            mediaProjection = projection
+            projection.registerCallback(projectionCallback, captureHandler)
 
-        activeInstance = this
-        JarvishServiceBridge.setScreenSharing(true)
-        Log.i(TAG, "Screen capture started (${captureWidth}x${captureHeight})")
+            val reader = ImageReader.newInstance(
+                captureWidth,
+                captureHeight,
+                PixelFormat.RGBA_8888,
+                2,
+            )
+            imageReader = reader
+
+            reader.setOnImageAvailableListener({ ir ->
+                val now = System.currentTimeMillis()
+                val lastTs = JarvishServiceBridge.lastFrameTimestamp.value
+                if (now - lastTs >= MIN_FRAME_INTERVAL_MS) {
+                    extractJpegFromReader(ir, JPEG_QUALITY)?.let { bytes ->
+                        JarvishServiceBridge.publishFrame(bytes)
+                    }
+                } else {
+                    // Drain buffer quickly so VirtualDisplay stays fresh
+                    runCatching { ir.acquireLatestImage()?.close() }
+                }
+            }, captureHandler)
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "JarvishScreenCapture",
+                captureWidth,
+                captureHeight,
+                captureDensity,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                captureHandler,
+            )
+
+            activeInstance = this
+            JarvishServiceBridge.setScreenSharing(true)
+            Log.i(TAG, "Screen capture started (${captureWidth}x${captureHeight})")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Unable to start MediaProjection capture", t)
+            stopCaptureAndSelf()
+        }
     }
 
     private fun computeScaledScreenSize() {

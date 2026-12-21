@@ -36,6 +36,13 @@ object JarvishServiceBridge {
     private val _isVoiceActive = MutableStateFlow(false)
     val isVoiceActive: StateFlow<Boolean> = _isVoiceActive.asStateFlow()
 
+    private val _liveEmotion = MutableStateFlow("NEUTRAL")
+    val liveEmotion: StateFlow<String> = _liveEmotion.asStateFlow()
+
+    fun setLiveEmotion(emotion: String) {
+        _liveEmotion.value = emotion.trim().uppercase().ifEmpty { "NEUTRAL" }
+    }
+
     private val _requestedBrightness = MutableStateFlow<Float?>(null)
     val requestedBrightness: StateFlow<Float?> = _requestedBrightness.asStateFlow()
 

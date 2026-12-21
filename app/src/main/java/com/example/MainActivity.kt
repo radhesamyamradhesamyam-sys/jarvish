@@ -55,6 +55,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.configureAppCheck
 import com.example.data.local.VoiceLanguage
 import com.example.ui.ChatViewModel
 import com.example.ui.components.AttachmentBottomSheet
@@ -86,6 +92,8 @@ import com.example.ui.theme.JarvishTheme
 import com.example.util.JarvishClipboardHelper
 import com.example.util.SystemPermissionHelper
 import com.example.voice.JarvishSoundClip
+import com.example.voice.JarvishEmotionalVoice
+import com.example.voice.JarvishLiveCoordinator
 import com.example.voice.JarvishTextToSpeech
 import com.example.voice.JarvishVoiceLoopController
 import com.example.voice.VoiceLoopCallbacks
@@ -104,10 +112,14 @@ class MainActivity : ComponentActivity() {
             app.appAndBuildHelper,
             app.macroEngine,
             app.smartBrain,
+            app.appFactoryClient,
+            app.geminiBrain.isFirebaseReady(),
         )
     }
 
     private lateinit var jarvishTts: JarvishTextToSpeech
+    private lateinit var emotionalVoice: JarvishEmotionalVoice
+    private lateinit var liveCoordinator: JarvishLiveCoordinator
     private lateinit var voiceLoopController: JarvishVoiceLoopController
     private val crashAndWakeGuard: JarvishCrashAndWakeGuard by lazy {
         (application as JarvishApp).crashAndWakeGuard
@@ -115,8 +127,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
 
+        val jarvishApp = application as JarvishApp
         jarvishTts = JarvishTextToSpeech(this)
+        emotionalVoice = JarvishEmotionalVoice(jarvishTts)
+        liveCoordinator = JarvishLiveCoordinator(
+            scope = lifecycleScope,
+            brain = jarvishApp.geminiBrain,
+            voice = emotionalVoice,
+            onUiTextUpdate = { text, emotion ->
+                chatViewModel.setCurrentEmotion(emotion)
+                if (chatViewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                    chatViewModel.setLiveVoiceState(LiveVoiceState.SPEAKING)
+                }
+                chatViewModel.setDictationTranscript(text)
+            },
+        )
         voiceLoopController = JarvishVoiceLoopController(
             context = this,
             tts = jarvishTts,
@@ -152,19 +179,39 @@ class MainActivity : ComponentActivity() {
                     chatViewModel.setVoiceListening(false)
                     // Automatic dual mode: speaking via Mic or Live mode = spoken voice reply only
                     jarvishTts.setSpeakerEnabled(true)
+                    val localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag
+                    liveCoordinator.beginStreamTurn(localeTag)
                     chatViewModel.handleSpokenQuery(
                         transcript = text,
                         defaultTitle = getString(R.string.drawer_default_chat_title),
+                        onPartialStreamChunk = { partialText, emotion ->
+                            runOnUiThread {
+                                liveCoordinator.onStreamChunk(partialText, emotion)
+                            }
+                        },
                     ) { result, msgId ->
+                        chatViewModel.setCurrentEmotion(result.emotion)
                         chatViewModel.setSpeakingMessageId(msgId)
-                        if (result.playDoneClipOnly) {
-                            voiceLoopController.playDoneClip()
-                        } else {
-                            voiceLoopController.speakReply(
-                                text = result.replyText,
-                                localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag,
-                                utteranceId = "msg_$msgId",
-                            )
+                        when {
+                            result.playDoneClipOnly -> {
+                                liveCoordinator.cancel()
+                                voiceLoopController.playDoneClip()
+                            }
+                            liveCoordinator.hasSpokenChunks() -> {
+                                liveCoordinator.finishStreamTurn(
+                                    finalText = result.replyText,
+                                    emotion = result.emotion,
+                                    finalUtteranceId = "msg_$msgId",
+                                )
+                            }
+                            else -> {
+                                voiceLoopController.speakReply(
+                                    text = result.replyText,
+                                    localeTag = localeTag,
+                                    utteranceId = "msg_$msgId",
+                                    emotion = result.emotion,
+                                )
+                            }
                         }
                     }
                 }
@@ -225,8 +272,8 @@ class MainActivity : ComponentActivity() {
             JarvishNotifier.cancelIdleServiceNotifications(this)
         }
 
-        // Play custom Jarvish welcome clip strictly ONCE per app process launch
-        jarvishTts.playWelcomeOnce()
+        // Play custom Jarvish ready clip strictly ONCE per app process launch
+        jarvishTts.playReadyOnce()
 
         handleOverlayIntent(intent)
 
@@ -272,6 +319,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         crashAndWakeGuard.stopWakeMonitor()
+        liveCoordinator.cancel()
         // Ensure SpeechRecognizer, MediaPlayer, and TextToSpeech are released cleanly
         voiceLoopController.destroy()
         super.onDestroy()
@@ -426,6 +474,9 @@ private fun JarvishRootScreen(
                 JarvishServiceBridge.setAppInForeground(true)
                 viewModel.refreshPermissionsAsync(context)
                 viewModel.refreshClipboardSnippet(context)
+                val app = context.applicationContext as JarvishApp
+                viewModel.refreshAiReadyStatus(app.geminiBrain.isFirebaseReady())
+                crashAndWakeGuard.syncOfflineQueueIfOnline(app.masterOrchestrator)
             } else if (event == Lifecycle.Event.ON_PAUSE) {
                 JarvishServiceBridge.setAppInForeground(false)
                 if (!JarvishServiceBridge.isCoreServiceRunning.value) {
@@ -748,6 +799,7 @@ private fun JarvishRootScreen(
                 topBar = {
                     JarvishTopBar(
                         isHudDarkMode = uiState.isHudDarkMode,
+                        isAiReady = uiState.isAiReady,
                         onToggleTheme = viewModel::toggleHudDarkMode,
                         onMenuClick = {
                             scope.launch {
@@ -942,6 +994,7 @@ private fun JarvishRootScreen(
                     speakerOn = uiState.liveSpeakerOn,
                     screenShareActive = uiState.liveScreenShareActive,
                     transcript = uiState.liveTranscript,
+                    currentEmotion = uiState.currentEmotion,
                     voiceLanguage = uiState.voiceLanguage,
                     onMenuClick = {
                         scope.launch {
@@ -1046,6 +1099,21 @@ private fun JarvishRootScreen(
                 enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
                 exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
             ) {
+                val app = remember(context) { context.applicationContext as JarvishApp }
+                val biometricVault = remember(app) { app.biometricVault }
+                var vaultUnlocked by remember { mutableStateOf(false) }
+                var vaultLabels by remember { mutableStateOf(biometricVault.listLabels()) }
+                var vaultStatusMessage by remember { mutableStateOf<String?>(null) }
+
+                LaunchedEffect(uiState.activeOverlay) {
+                    if (uiState.activeOverlay == ActiveScreenOverlay.SETTINGS) {
+                        vaultLabels = biometricVault.listLabels()
+                    } else {
+                        vaultUnlocked = false
+                        vaultStatusMessage = null
+                    }
+                }
+
                 SettingsOverlay(
                     isHudDarkMode = uiState.isHudDarkMode,
                     voiceLanguage = uiState.voiceLanguage,
@@ -1094,6 +1162,15 @@ private fun JarvishRootScreen(
                     pcLinkStatusOk = uiState.pcLinkStatusOk,
                     onWindowsPcUrlChange = viewModel::setWindowsPcUrl,
                     onTestPcLink = viewModel::testWindowsPcConnection,
+                    appFactoryUrl = uiState.appFactoryUrl,
+                    factoryLastJobId = uiState.factoryLastJobId,
+                    factoryStatusMessage = uiState.factoryStatusMessage,
+                    factoryStatusOk = uiState.factoryStatusOk,
+                    isCheckingFactory = uiState.isCheckingFactory,
+                    isPollingFactory = uiState.isPollingFactory,
+                    onAppFactoryUrlChange = viewModel::setAppFactoryUrl,
+                    onCheckFactoryStatus = viewModel::checkAppFactoryStatus,
+                    onToggleFactoryAutoPoll = { viewModel.toggleFactoryAutoPoll(context) },
                     onAddLearnedSkill = viewModel::addLearnedSkill,
                     onDeleteLearnedSkill = viewModel::deleteLearnedSkill,
                     onClearAllLearnedSkills = viewModel::clearAllLearnedSkills,
@@ -1125,7 +1202,54 @@ private fun JarvishRootScreen(
                         viewModel.clearAllConversations()
                         viewModel.showMessage(historyClearedMsg)
                     },
-                    onClose = viewModel::closeOverlay,
+                    onClose = {
+                        vaultUnlocked = false
+                        vaultStatusMessage = null
+                        viewModel.closeOverlay()
+                    },
+                    vaultUnlocked = vaultUnlocked,
+                    vaultLabels = vaultLabels,
+                    vaultStatusMessage = vaultStatusMessage,
+                    onUnlockVault = {
+                        val activity = context as? Activity
+                        if (activity == null) {
+                            vaultStatusMessage = "Unable to launch biometric prompt."
+                        } else {
+                            biometricVault.authenticate(
+                                activity = activity,
+                                onSuccess = {
+                                    vaultUnlocked = true
+                                    vaultLabels = biometricVault.listLabels()
+                                    vaultStatusMessage = null
+                                },
+                                onError = { msg ->
+                                    vaultUnlocked = false
+                                    vaultStatusMessage = msg
+                                },
+                            )
+                        }
+                    },
+                    onLockVault = {
+                        vaultUnlocked = false
+                        vaultStatusMessage = null
+                    },
+                    onSaveVaultEntry = { label, value ->
+                        val saved = biometricVault.saveSecret(label, value)
+                        if (saved) {
+                            vaultLabels = biometricVault.listLabels()
+                            vaultStatusMessage = "Saved securely on device."
+                        } else {
+                            vaultStatusMessage = "Unable to save entry. Check label and value."
+                        }
+                        saved
+                    },
+                    onReadVaultEntry = { label ->
+                        if (vaultUnlocked) biometricVault.readSecret(label) else null
+                    },
+                    onDeleteVaultEntry = { label ->
+                        biometricVault.deleteSecret(label)
+                        vaultLabels = biometricVault.listLabels()
+                    },
                 )
             }
         }

@@ -19,9 +19,10 @@ class JarvishRepository(
 
     suspend fun createConversation(title: String): Long {
         val now = System.currentTimeMillis()
+        val safeTitle = title.trim().ifEmpty { "New conversation" }.take(56)
         return dao.insertConversation(
             ConversationEntity(
-                title = title.trim().ifEmpty { "New conversation" }.take(56),
+                title = safeTitle,
                 createdAt = now,
                 updatedAt = now,
             ),
@@ -95,9 +96,13 @@ class JarvishRepository(
         )
     }
 
-    suspend fun deleteConversation(id: Long) = dao.deleteConversation(id)
+    suspend fun deleteConversation(id: Long) {
+        dao.deleteConversation(id)
+    }
 
-    suspend fun clearAllConversations() = dao.clearAllConversations()
+    suspend fun clearAllConversations() {
+        dao.clearAllConversations()
+    }
 
     suspend fun setVoiceLanguage(language: VoiceLanguage) =
         preferencesStore.setVoiceLanguage(language)

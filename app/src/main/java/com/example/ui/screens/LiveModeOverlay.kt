@@ -107,6 +107,7 @@ fun LiveModeOverlay(
     screenShareActive: Boolean,
     transcript: String,
     voiceLanguage: VoiceLanguage,
+    currentEmotion: String = "NEUTRAL",
     onMenuClick: () -> Unit,
     onOpenLiveSheet: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -143,6 +144,22 @@ fun LiveModeOverlay(
         LiveVoiceState.THINKING -> stringResource(R.string.live_state_thinking)
         LiveVoiceState.SPEAKING -> stringResource(R.string.live_state_speaking)
         LiveVoiceState.IDLE -> stringResource(R.string.live_ask_away)
+    }
+
+    val normalizedEmotion = currentEmotion.trim().uppercase()
+    val moodColor = when (normalizedEmotion) {
+        "EXCITED" -> Color(0xFFF59E0B)
+        "HAPPY" -> Color(0xFF10B981)
+        "CARING" -> Color(0xFFEC4899)
+        "SERIOUS" -> Color(0xFF6366F1)
+        else -> palette.accentCyan
+    }
+    val moodLabel = when (normalizedEmotion) {
+        "EXCITED" -> stringResource(R.string.mood_excited)
+        "HAPPY" -> stringResource(R.string.mood_happy)
+        "CARING" -> stringResource(R.string.mood_caring)
+        "SERIOUS" -> stringResource(R.string.mood_serious)
+        else -> null
     }
 
     Box(
@@ -295,12 +312,26 @@ fun LiveModeOverlay(
             )
 
             // Active status pills
-            if (screenShareActive || muted) {
+            if (screenShareActive || muted || moodLabel != null) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
+                    if (moodLabel != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = moodColor.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, moodColor.copy(alpha = 0.45f)),
+                        ) {
+                            Text(
+                                text = moodLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = moodColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
                     if (screenShareActive) {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -382,7 +413,7 @@ fun LiveModeOverlay(
                                 .drawWithCache {
                                     val waveBrush = Brush.radialGradient(
                                         colors = listOf(
-                                            palette.accentCyan.copy(alpha = if (muted) 0.12f else 0.34f),
+                                            moodColor.copy(alpha = if (muted) 0.12f else 0.34f),
                                             palette.accentBlue.copy(alpha = if (muted) 0.06f else 0.20f),
                                             Color.Transparent,
                                         ),
@@ -393,19 +424,21 @@ fun LiveModeOverlay(
                                 },
                         )
 
-                        // Instant rotating frosted white-blue-cyan Cloud Circle Orb
+                        // Instant rotating frosted Cloud Circle Orb reacting to voice + mood
                         AndroidView(
                             factory = { ctx ->
                                 JarvishCloudOrbView(ctx).apply {
                                     contentDescription = ctx.getString(R.string.cd_jarvish_core)
                                     isMuted = muted
                                     isScreenSharing = screenShareActive
+                                    emotion = normalizedEmotion
                                     setVoiceAmplitude(smoothedRms)
                                 }
                             },
                             update = { view ->
                                 view.isMuted = muted
                                 view.isScreenSharing = screenShareActive
+                                view.emotion = normalizedEmotion
                                 view.setVoiceAmplitude(smoothedRms)
                             },
                             modifier = Modifier

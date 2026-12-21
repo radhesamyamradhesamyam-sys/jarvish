@@ -48,7 +48,14 @@ class JarvishTextToSpeech(
     private var voiceSpeed = DEFAULT_RATE
 
     private var listener: JarvishSpeechListener? = null
-    private var pendingSpeak: Triple<String, String, String>? = null
+    private data class PendingUtterance(
+        val text: String,
+        val localeTag: String,
+        val utteranceId: String,
+        val emotion: String,
+        val queueAdd: Boolean,
+    )
+    private val pendingQueue = ArrayDeque<PendingUtterance>()
     private var voiceCallMode = false
 
     init {
@@ -58,9 +65,15 @@ class JarvishTextToSpeech(
                 isTtsReady = true
                 configureVoiceTone()
                 attachUtteranceListener()
-                pendingSpeak?.let { (text, localeTag, utteranceId) ->
-                    pendingSpeak = null
-                    speakInternal(text, localeTag, utteranceId)
+                while (pendingQueue.isNotEmpty()) {
+                    val item = pendingQueue.removeFirst()
+                    speakInternal(
+                        text = item.text,
+                        preferredLocaleTag = item.localeTag,
+                        utteranceId = item.utteranceId,
+                        emotion = item.emotion,
+                        queueAdd = item.queueAdd,
+                    )
                 }
             } else {
                 Log.e(TAG, "TextToSpeech initialization failed with status=$status")
@@ -237,6 +250,7 @@ class JarvishTextToSpeech(
             return false
         }
         hasPlayedReady = true
+        hasPlayedWelcome = true
         playClip(JarvishSoundClip.READY, onComplete = onComplete)
         return true
     }
@@ -340,7 +354,7 @@ class JarvishTextToSpeech(
     }
 
     /**
-     * Speaks dynamic text using Android TextToSpeech tuned to pitch 0.90f and rate 1.02f.
+     * Speaks dynamic text using Android TextToSpeech anchored at the user's configured baseline pitch/speed.
      * Auto-selects hi-IN if text contains Devanagari characters or preferredLocaleTag is hi-IN.
      */
     fun speak(
@@ -348,11 +362,34 @@ class JarvishTextToSpeech(
         preferredLocaleTag: String = "en-IN",
         utteranceId: String = "tts_${UUID.randomUUID()}",
     ) {
+        speakWithEmotion(
+            text = text,
+            emotion = "NEUTRAL",
+            preferredLocaleTag = preferredLocaleTag,
+            utteranceId = utteranceId,
+            queueAdd = false,
+        )
+    }
+
+    /**
+     * Speaks a sentence with human-like emotional prosody (pitch & speech rate deltas around
+     * the configured deep male baseline). Pass `queueAdd = true` for seamless sentence-by-sentence streaming.
+     */
+    fun speakWithEmotion(
+        text: String,
+        emotion: String = "NEUTRAL",
+        preferredLocaleTag: String = "en-IN",
+        utteranceId: String = "tts_${UUID.randomUUID()}",
+        queueAdd: Boolean = false,
+    ) {
         if (isReleased) return
-        val cleaned = JarvishResponseFormatter.stripMarkdownForSpeech(text)
+        val withoutTag = com.example.core.JarvishGeminiBrain.stripLeadingEmotionTag(text)
+        val cleaned = JarvishResponseFormatter.stripMarkdownForSpeech(withoutTag)
         if (cleaned.isEmpty()) return
 
-        stop()
+        if (!queueAdd) {
+            stop()
+        }
 
         if (!speakerEnabled) {
             mainHandler.post { listener?.onSpeechDone(utteranceId) }
@@ -360,17 +397,33 @@ class JarvishTextToSpeech(
         }
 
         if (!isTtsReady) {
-            pendingSpeak = Triple(cleaned, preferredLocaleTag, utteranceId)
+            if (!queueAdd) pendingQueue.clear()
+            pendingQueue.addLast(PendingUtterance(cleaned, preferredLocaleTag, utteranceId, emotion, queueAdd))
             return
         }
 
-        speakInternal(cleaned, preferredLocaleTag, utteranceId)
+        speakInternal(cleaned, preferredLocaleTag, utteranceId, emotion, queueAdd)
+    }
+
+    private fun resolveEmotionProsody(emotion: String): Pair<Float, Float> {
+        val (pitchDelta, rateDelta) = when (emotion.trim().uppercase(Locale.ROOT)) {
+            "EXCITED" -> 0.16f to 0.10f
+            "HAPPY" -> 0.09f to 0.05f
+            "CARING" -> -0.06f to -0.09f
+            "SERIOUS" -> -0.08f to -0.03f
+            else -> 0.0f to 0.0f
+        }
+        val effectivePitch = (voicePitch + pitchDelta).coerceIn(0.65f, 1.25f)
+        val effectiveRate = (voiceSpeed + rateDelta).coerceIn(0.80f, 1.35f)
+        return effectivePitch to effectiveRate
     }
 
     private fun speakInternal(
         text: String,
         preferredLocaleTag: String,
         utteranceId: String,
+        emotion: String,
+        queueAdd: Boolean,
     ) {
         val engine = tts ?: return
         val resolvedLocale = resolveLocale(text, preferredLocaleTag)
@@ -387,14 +440,16 @@ class JarvishTextToSpeech(
             }
         }
         selectPreferredMaleVoice(resolvedLocale)
-        engine.setPitch(voicePitch)
-        engine.setSpeechRate(voiceSpeed)
+        val (effectivePitch, effectiveRate) = resolveEmotionProsody(emotion)
+        engine.setPitch(effectivePitch)
+        engine.setSpeechRate(effectiveRate)
         activeUtteranceId = utteranceId
 
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        val queueMode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        engine.speak(text, queueMode, params, utteranceId)
     }
 
     private fun resolveLocale(text: String, preferredLocaleTag: String): Locale {
@@ -410,10 +465,40 @@ class JarvishTextToSpeech(
      * Immediately stops both MediaPlayer clips and TextToSpeech for instant barge-in.
      */
     fun stop() {
-        pendingSpeak = null
+        pendingQueue.clear()
         activeUtteranceId = null
         runCatching { tts?.stop() }
         mediaPlayer?.let { releaseMediaPlayer(it) }
+    }
+
+    /**
+     * Barge-in interrupt: stops queued/active speech immediately and notifies the listener
+     * so speaking UI state resets without delay.
+     */
+    fun interruptImmediately() {
+        val previousUtterance = activeUtteranceId
+        stop()
+        if (previousUtterance != null) {
+            mainHandler.post { listener?.onSpeechDone(previousUtterance) }
+        }
+    }
+
+    /**
+     * Appends a tiny 10ms silent marker at the end of a streamed TTS queue so the continuous
+     * voice loop receives `onSpeechDone(utteranceId)` strictly after the final sentence finishes.
+     */
+    fun enqueueCompletionMarker(utteranceId: String) {
+        if (isReleased) return
+        if (!speakerEnabled || !isTtsReady) {
+            mainHandler.post { listener?.onSpeechDone(utteranceId) }
+            return
+        }
+        activeUtteranceId = utteranceId
+        runCatching {
+            tts?.playSilentUtterance(10L, TextToSpeech.QUEUE_ADD, utteranceId)
+        }.onFailure {
+            mainHandler.post { listener?.onSpeechDone(utteranceId) }
+        }
     }
 
     private fun releaseMediaPlayer(player: MediaPlayer) {

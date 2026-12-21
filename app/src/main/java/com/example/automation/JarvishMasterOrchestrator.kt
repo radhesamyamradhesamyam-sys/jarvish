@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.example.UshaSettingsManager
 import com.example.services.JarvishNotifier
+import com.example.services.JarvishScreenOffWorkerService
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -70,9 +71,12 @@ class JarvishMasterOrchestrator(
 
     // Fixed 8-thread pool for parallel multi-task execution
     private val parallelPool: ExecutorService = Executors.newFixedThreadPool(POOL_SIZE)
+    private val activeTaskCount = AtomicInteger(0)
 
     @Volatile
     private var localTaskRunner: LocalTaskRunner? = null
+
+    fun getActiveTaskCount(): Int = activeTaskCount.get().coerceAtLeast(0)
 
     fun setLocalTaskRunner(runner: LocalTaskRunner?) {
         localTaskRunner = runner
@@ -105,22 +109,32 @@ class JarvishMasterOrchestrator(
 
         callback.onStatusUpdate("Ji Sir, ek saath ${taskQueue.size} tasks parallel queue mein daal diye hain.")
 
+        val totalActive = activeTaskCount.addAndGet(taskQueue.size)
+        JarvishScreenOffWorkerService.startForTasks(appContext, totalActive)
+
         val remaining = AtomicInteger(taskQueue.size)
         for (job in taskQueue) {
             parallelPool.execute {
-                dispatchSingleJob(
-                    job = job,
-                    callback = callback,
-                    onSavedOffline = null,
-                    onLocalExecuted = null,
-                )
-                if (remaining.decrementAndGet() == 0 && taskQueue.size >= 2) {
-                    JarvishNotifier.notifyTaskComplete(
-                        context = appContext,
-                        title = JarvishNotifier.DEFAULT_TITLE,
-                        body = "Sir, aapke ${taskQueue.size} parallel tasks process ho gaye hain.",
-                        playReadySound = false,
+                try {
+                    dispatchSingleJob(
+                        job = job,
+                        callback = callback,
+                        onSavedOffline = null,
+                        onLocalExecuted = null,
                     )
+                } finally {
+                    val leftGlobal = activeTaskCount.decrementAndGet().coerceAtLeast(0)
+                    if (remaining.decrementAndGet() == 0 && taskQueue.size >= 2) {
+                        JarvishNotifier.notifyTaskComplete(
+                            context = appContext,
+                            title = JarvishNotifier.DEFAULT_TITLE,
+                            body = "Sir, aapke ${taskQueue.size} parallel tasks process ho gaye hain.",
+                            playReadySound = false,
+                        )
+                    }
+                    if (leftGlobal == 0 && getQueuedOfflineJobs().isEmpty()) {
+                        JarvishScreenOffWorkerService.notifyTasksFinished(appContext)
+                    }
                 }
             }
         }
@@ -149,36 +163,46 @@ class JarvishMasterOrchestrator(
         val updates = CopyOnWriteArrayList<String>()
         updates.add("Ji Sir, ek saath ${taskQueue.size} tasks parallel queue mein daal diye hain.")
 
+        val totalActive = activeTaskCount.addAndGet(taskQueue.size)
+        JarvishScreenOffWorkerService.startForTasks(appContext, totalActive)
+
         val remaining = AtomicInteger(taskQueue.size)
         val offlineCount = AtomicInteger(0)
         val localCount = AtomicInteger(0)
 
         for (job in taskQueue) {
             parallelPool.execute {
-                dispatchSingleJob(
-                    job = job,
-                    callback = { msg -> updates.add(msg) },
-                    onSavedOffline = { offlineCount.incrementAndGet() },
-                    onLocalExecuted = { localCount.incrementAndGet() },
-                )
-                if (remaining.decrementAndGet() == 0) {
-                    if (taskQueue.size >= 2) {
-                        JarvishNotifier.notifyTaskComplete(
-                            context = appContext,
-                            title = JarvishNotifier.DEFAULT_TITLE,
-                            body = "Sir, aapke ${taskQueue.size} parallel tasks process ho gaye hain.",
-                            playReadySound = false,
-                        )
-                    }
-                    if (cont.isActive) {
-                        cont.resume(
-                            OrchestratorBatchSummary(
-                                taskCount = taskQueue.size,
-                                statusUpdates = updates.toList(),
-                                queuedOfflineCount = offlineCount.get(),
-                                localExecutedCount = localCount.get(),
-                            ),
-                        )
+                try {
+                    dispatchSingleJob(
+                        job = job,
+                        callback = { msg -> updates.add(msg) },
+                        onSavedOffline = { offlineCount.incrementAndGet() },
+                        onLocalExecuted = { localCount.incrementAndGet() },
+                    )
+                } finally {
+                    val leftGlobal = activeTaskCount.decrementAndGet().coerceAtLeast(0)
+                    if (remaining.decrementAndGet() == 0) {
+                        if (taskQueue.size >= 2) {
+                            JarvishNotifier.notifyTaskComplete(
+                                context = appContext,
+                                title = JarvishNotifier.DEFAULT_TITLE,
+                                body = "Sir, aapke ${taskQueue.size} parallel tasks process ho gaye hain.",
+                                playReadySound = false,
+                            )
+                        }
+                        if (leftGlobal == 0 && getQueuedOfflineJobs().isEmpty()) {
+                            JarvishScreenOffWorkerService.notifyTasksFinished(appContext)
+                        }
+                        if (cont.isActive) {
+                            cont.resume(
+                                OrchestratorBatchSummary(
+                                    taskCount = taskQueue.size,
+                                    statusUpdates = updates.toList(),
+                                    queuedOfflineCount = offlineCount.get(),
+                                    localExecutedCount = localCount.get(),
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -345,6 +369,99 @@ class JarvishMasterOrchestrator(
         }
         return "Offline queue mein ${jobs.size} tasks saved hain:\n" + lines.joinToString("\n")
     }
+
+    fun enqueueOfflineTask(
+        rawCommand: String,
+        targetDevice: String = "WINDOWS_PC",
+        channel: String = "DEV_BUILD",
+    ) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) return
+        val job = runCatching {
+            JSONObject()
+                .put("raw", trimmed)
+                .put("timestamp", System.currentTimeMillis())
+                .put("targetDevice", targetDevice)
+                .put("channel", channel)
+        }.getOrNull() ?: return
+        saveJobToOfflineQueue(job)
+        val total = getQueuedOfflineJobs().size + activeTaskCount.get().coerceAtLeast(0)
+        if (total > 0) {
+            JarvishScreenOffWorkerService.startForTasks(appContext, total)
+        }
+    }
+
+    /**
+     * Atomically pops queued offline tasks and replays them on the 8-thread pool.
+     * Any job that still fails is re-saved safely so nothing is lost.
+     * Returns the count of tasks that succeeded during this flush.
+     */
+    fun flushOfflineQueue(): Int {
+        val snapshot: List<JSONObject> = synchronized(queueLock) {
+            val current = getQueuedOfflineJobs()
+            if (current.isEmpty()) {
+                if (activeTaskCount.get() <= 0) {
+                    JarvishScreenOffWorkerService.notifyTasksFinished(appContext)
+                }
+                return 0
+            }
+            prefs.edit().remove(KEY_OFFLINE_JOBS).apply()
+            current
+        }
+
+        val totalActive = activeTaskCount.addAndGet(snapshot.size)
+        JarvishScreenOffWorkerService.startForTasks(appContext, totalActive)
+
+        val succeeded = AtomicInteger(0)
+        val latch = java.util.concurrent.CountDownLatch(snapshot.size)
+        for (job in snapshot) {
+            parallelPool.execute {
+                val failedAgain = java.util.concurrent.atomic.AtomicBoolean(false)
+                try {
+                    dispatchSingleJob(
+                        job = job,
+                        callback = { },
+                        onSavedOffline = { failedAgain.set(true) },
+                        onLocalExecuted = { },
+                    )
+                    if (!failedAgain.get()) {
+                        succeeded.incrementAndGet()
+                    }
+                } catch (_: Throwable) {
+                    saveJobToOfflineQueue(job)
+                } finally {
+                    val leftGlobal = activeTaskCount.decrementAndGet().coerceAtLeast(0)
+                    if (leftGlobal == 0 && getQueuedOfflineJobs().isEmpty()) {
+                        JarvishScreenOffWorkerService.notifyTasksFinished(appContext)
+                    }
+                    latch.countDown()
+                }
+            }
+        }
+        runCatching { latch.await(12, java.util.concurrent.TimeUnit.SECONDS) }
+        return succeeded.get()
+    }
+
+    fun flushOfflineQueueAsync(onComplete: ((Int) -> Unit)? = null) {
+        if (getQueuedOfflineJobs().isEmpty()) {
+            if (activeTaskCount.get() <= 0) {
+                JarvishScreenOffWorkerService.notifyTasksFinished(appContext)
+            }
+            onComplete?.invoke(0)
+            return
+        }
+        parallelPool.execute {
+            val flushed = runCatching { flushOfflineQueue() }.getOrDefault(0)
+            onComplete?.invoke(flushed)
+        }
+    }
+
+    fun isSyncCommand(lowerCmd: String): Boolean =
+        lowerCmd == "sync queue" ||
+            lowerCmd == "offline sync" ||
+            lowerCmd == "flush queue" ||
+            lowerCmd == "queue sync karo" ||
+            lowerCmd == "sync pending tasks"
 
     fun isQueueQuery(lowerCmd: String): Boolean =
         lowerCmd == "pending tasks" ||

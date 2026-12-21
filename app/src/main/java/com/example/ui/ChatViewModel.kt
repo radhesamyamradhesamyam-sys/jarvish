@@ -9,10 +9,13 @@ import com.example.ai.HybridBrainResult
 import com.example.ai.JarvishHybridBrain
 import com.example.ai.UshaRemoteServerClient
 import com.example.automation.JarvishAppAndBuildHelper
+import com.example.automation.JarvishAppFactoryClient
 import com.example.automation.JarvishMacro
 import com.example.automation.JarvishMacroEngine
 import com.example.data.local.VoiceLanguage
 import com.example.data.repository.JarvishRepository
+import com.example.services.JarvishNotifier
+import com.example.services.JarvishServiceBridge
 import com.example.ui.state.ActiveModalSheet
 import com.example.ui.state.ActiveScreenOverlay
 import com.example.ui.state.AttachmentType
@@ -28,6 +31,8 @@ import com.example.util.DevicePermissionStatus
 import com.example.util.JarvishClipboardHelper
 import com.example.util.SystemPermissionHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +41,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -54,7 +60,11 @@ class ChatViewModel(
     private val appAndBuildHelper: JarvishAppAndBuildHelper? = null,
     private val macroEngine: JarvishMacroEngine? = null,
     private val smartBrain: JarvishSmartBrain? = null,
+    private val appFactoryClient: JarvishAppFactoryClient? = null,
+    initialIsAiReady: Boolean = false,
 ) : ViewModel() {
+
+    private var factoryPollJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         JarvishUiState(
@@ -70,6 +80,9 @@ class ChatViewModel(
             serverUrl = settingsManager.getServerUrl(),
             serverToken = settingsManager.getServerToken(),
             windowsPcUrl = settingsManager.getWindowsPcUrl(),
+            appFactoryUrl = settingsManager.getFactoryUrl(),
+            factoryLastJobId = appFactoryClient?.getLastJobId(),
+            isAiReady = initialIsAiReady,
             learnedSkills = learningAndServer?.getAllSkills().orEmpty(),
             macros = macroEngine?.getAllMacros().orEmpty(),
             isHudDarkMode = settingsManager.isHudDarkModeEnabled(),
@@ -242,9 +255,13 @@ class ChatViewModel(
                 isVoiceReply = false,
             )
 
+            val normalizedEmotion = result.emotion.trim().uppercase().ifEmpty { "NEUTRAL" }
+            JarvishServiceBridge.setLiveEmotion(normalizedEmotion)
             _uiState.update {
                 it.copy(
                     isProcessingReply = false,
+                    currentEmotion = normalizedEmotion,
+                    factoryLastJobId = appFactoryClient?.getLastJobId() ?: it.factoryLastJobId,
                     learnedSkills = if (result.learnedSkillChanged) {
                         learningAndServer?.getAllSkills().orEmpty()
                     } else {
@@ -277,6 +294,7 @@ class ChatViewModel(
     fun handleSpokenQuery(
         transcript: String,
         defaultTitle: String,
+        onPartialStreamChunk: ((text: String, emotion: String) -> Unit)? = null,
         onReplyReady: (HybridBrainResult, Long) -> Unit,
     ) {
         val cleaned = transcript.trim()
@@ -304,6 +322,21 @@ class ChatViewModel(
                 userInput = cleaned,
                 languageTag = current.voiceLanguage.localeTag,
                 isVoiceMode = true,
+                onPartialChunk = if (onPartialStreamChunk != null) {
+                    { chunk ->
+                        val chunkEmotion = chunk.emotion.trim().uppercase().ifEmpty { "NEUTRAL" }
+                        JarvishServiceBridge.setLiveEmotion(chunkEmotion)
+                        _uiState.update {
+                            it.copy(
+                                liveTranscript = chunk.cleanText,
+                                currentEmotion = chunkEmotion,
+                            )
+                        }
+                        onPartialStreamChunk(chunk.cleanText, chunkEmotion)
+                    }
+                } else {
+                    null
+                },
             )
 
             val assistantMsgId = repository.saveAssistantMessage(
@@ -313,10 +346,14 @@ class ChatViewModel(
                 isVoiceReply = true,
             )
 
+            val finalEmotion = result.emotion.trim().uppercase().ifEmpty { "NEUTRAL" }
+            JarvishServiceBridge.setLiveEmotion(finalEmotion)
             _uiState.update {
                 it.copy(
                     liveTranscript = result.replyText,
+                    currentEmotion = finalEmotion,
                     isProcessingReply = false,
+                    factoryLastJobId = appFactoryClient?.getLastJobId() ?: it.factoryLastJobId,
                     learnedSkills = if (result.learnedSkillChanged) {
                         learningAndServer?.getAllSkills().orEmpty()
                     } else {
@@ -407,6 +444,16 @@ class ChatViewModel(
 
     fun updateLiveMicLevel(level: Float) {
         _uiState.update { it.copy(liveMicLevel = level.coerceIn(0f, 1f)) }
+    }
+
+    fun setCurrentEmotion(emotion: String) {
+        val normalized = emotion.trim().uppercase().ifEmpty { "NEUTRAL" }
+        JarvishServiceBridge.setLiveEmotion(normalized)
+        _uiState.update { it.copy(currentEmotion = normalized) }
+    }
+
+    fun refreshAiReadyStatus(ready: Boolean) {
+        _uiState.update { it.copy(isAiReady = ready) }
     }
 
     fun toggleLiveMute() {
@@ -523,6 +570,97 @@ class ChatViewModel(
                 )
             }
         }
+    }
+
+    fun setAppFactoryUrl(url: String) {
+        settingsManager.setFactoryUrl(url)
+        _uiState.update {
+            it.copy(
+                appFactoryUrl = url,
+                factoryStatusMessage = null,
+            )
+        }
+    }
+
+    fun checkAppFactoryStatus() {
+        val client = appFactoryClient ?: return
+        _uiState.update {
+            it.copy(
+                isCheckingFactory = true,
+                factoryStatusMessage = null,
+                factoryLastJobId = client.getLastJobId(),
+            )
+        }
+        viewModelScope.launch {
+            val res = client.checkAppBuildStatus()
+            _uiState.update {
+                it.copy(
+                    isCheckingFactory = false,
+                    factoryLastJobId = client.getLastJobId(),
+                    factoryStatusMessage = res.message,
+                    factoryStatusOk = res.success,
+                )
+            }
+        }
+    }
+
+    fun toggleFactoryAutoPoll(context: Context) {
+        val client = appFactoryClient ?: return
+        if (factoryPollJob?.isActive == true) {
+            factoryPollJob?.cancel()
+            factoryPollJob = null
+            _uiState.update { it.copy(isPollingFactory = false) }
+            return
+        }
+        val appContext = context.applicationContext
+        _uiState.update {
+            it.copy(
+                isPollingFactory = true,
+                factoryLastJobId = client.getLastJobId(),
+            )
+        }
+        factoryPollJob = viewModelScope.launch {
+            try {
+                while (isActive) {
+                    val res = client.checkAppBuildStatus()
+                    val upperStatus = res.status?.uppercase().orEmpty()
+                    val isTerminal = upperStatus == "COMPLETED" || upperStatus == "FAILED"
+                    _uiState.update {
+                        it.copy(
+                            factoryLastJobId = client.getLastJobId(),
+                            factoryStatusMessage = res.message,
+                            factoryStatusOk = res.success && upperStatus != "FAILED",
+                            isPollingFactory = !isTerminal && res.success,
+                        )
+                    }
+                    if (isTerminal) {
+                        JarvishNotifier.notifyTaskComplete(
+                            context = appContext,
+                            title = if (upperStatus == "COMPLETED") {
+                                "App-Factory Build Complete"
+                            } else {
+                                "App-Factory Build Failed"
+                            },
+                            body = res.message,
+                        )
+                        break
+                    }
+                    if (!res.success) {
+                        break
+                    }
+                    delay(10_000L)
+                }
+            } finally {
+                _uiState.update { it.copy(isPollingFactory = false) }
+                factoryPollJob = null
+            }
+        }
+    }
+
+    override fun onCleared() {
+        factoryPollJob?.cancel()
+        factoryPollJob = null
+        super.onCleared()
     }
 
     fun addLearnedSkill(trigger: String, action: String) {
@@ -734,6 +872,8 @@ class ChatViewModel(
         private val appAndBuildHelper: JarvishAppAndBuildHelper? = null,
         private val macroEngine: JarvishMacroEngine? = null,
         private val smartBrain: JarvishSmartBrain? = null,
+        private val appFactoryClient: JarvishAppFactoryClient? = null,
+        private val initialIsAiReady: Boolean = false,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -746,6 +886,8 @@ class ChatViewModel(
                 appAndBuildHelper,
                 macroEngine,
                 smartBrain,
+                appFactoryClient,
+                initialIsAiReady,
             ) as T
         }
     }
