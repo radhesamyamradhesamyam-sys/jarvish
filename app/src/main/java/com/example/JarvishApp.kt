@@ -124,6 +124,19 @@ class JarvishApp : Application() {
         com.example.core.JarvishGeminiBrain(this)
     }
 
+    val knowledgeBase: com.example.brain.JarvishKnowledgeBase by lazy {
+        com.example.brain.JarvishKnowledgeBase(this)
+    }
+
+    val enterpriseMemoryHub: com.example.brain.JarvishEnterpriseMemoryHub by lazy {
+        com.example.brain.JarvishEnterpriseMemoryHub(
+            context = this,
+            geminiBrain = geminiBrain,
+            firebaseProjectId = "", // Optional: set your Firebase Project ID for REST cloud sync
+            knowledgeBase = knowledgeBase,
+        )
+    }
+
     val hybridBrain: JarvishHybridBrain by lazy {
         JarvishHybridBrain(
             context = this,
@@ -145,6 +158,7 @@ class JarvishApp : Application() {
             biometricVault = biometricVault,
             projectHub = projectHub,
             screenActionPipeline = screenActionPipeline,
+            enterpriseMemoryHub = enterpriseMemoryHub,
         )
     }
 }

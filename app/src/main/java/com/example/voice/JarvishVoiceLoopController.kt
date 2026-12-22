@@ -39,6 +39,7 @@ class JarvishVoiceLoopController(
     private val callManager = JarvishVoiceCallManager(appContext)
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private val micOwnerId = "voice_loop_${System.identityHashCode(this)}"
     private val audioEnergyMonitor = UshaAudioEnergyMonitor()
     private val bgExecutor = Executors.newSingleThreadExecutor()
     private val recognitionAvailableCache = AtomicBoolean(true)
@@ -64,30 +65,14 @@ class JarvishVoiceLoopController(
                     mainHandler.removeCallbacks(restartListeningRunnable)
                     stopSpeechRecognizerOnly()
                     callbacks.onSpeakingStarted(utteranceId)
-                    // True full-duplex barge-in: monitor mic with hardware AEC + NoiseSuppressor
-                    // so real user speech stops TTS immediately without self-listening.
-                    if (isLoopActive && !isMuted) {
-                        callManager.startBargeInMonitor(
-                            onAmplitudeChanged = { amp ->
-                                if (!isDestroyed) callbacks.onRmsLevelChanged((amp * 0.85f).coerceIn(0.12f, 1f))
-                            },
-                            onSpeechInterrupt = {
-                                if (!isDestroyed && isLoopActive && !isMuted) {
-                                    Log.i(TAG, "Barge-in speech detected — stopping TTS & capturing user")
-                                    bargeInAndListen()
-                                }
-                            },
-                        )
-                    }
                 }
 
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
                     if (utteranceId.startsWith("stream_part_")) return
-                    callManager.stopBargeInMonitor()
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
-                        scheduleRestartListening()
+                        scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
                         callbacks.onIdle()
                     }
@@ -96,10 +81,9 @@ class JarvishVoiceLoopController(
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
                     if (utteranceId.startsWith("stream_part_")) return
-                    callManager.stopBargeInMonitor()
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
-                        scheduleRestartListening()
+                        scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
                         callbacks.onIdle()
                     }
@@ -283,6 +267,10 @@ class JarvishVoiceLoopController(
     }
 
     private fun startSpeechRecognizerInternal() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { startSpeechRecognizerInternal() }
+            return
+        }
         if (isDestroyed) return
         if (!isRecognitionAvailable()) {
             callbacks.onError("Speech recognition is not available on this device.")
@@ -290,6 +278,9 @@ class JarvishVoiceLoopController(
         }
         callManager.stopBargeInMonitor()
         stopSpeechRecognizerOnly()
+        com.example.services.JarvishServiceBridge.claimMicrophoneOwner(micOwnerId) {
+            stopSpeechRecognizerOnly()
+        }
 
         val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
         recognizer.setRecognitionListener(
@@ -399,12 +390,17 @@ class JarvishVoiceLoopController(
     }
 
     private fun stopSpeechRecognizerOnly() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopSpeechRecognizerOnly() }
+            return
+        }
         speechRecognizer?.let { recognizer ->
             runCatching { recognizer.stopListening() }
             runCatching { recognizer.cancel() }
             runCatching { recognizer.destroy() }
         }
         speechRecognizer = null
+        com.example.services.JarvishServiceBridge.releaseMicrophoneOwner(micOwnerId)
     }
 
     /**

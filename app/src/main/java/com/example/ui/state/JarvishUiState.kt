@@ -51,6 +51,22 @@ enum class ActiveScreenOverlay {
     SETTINGS,
 }
 
+data class MissionProjectItem(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val statusBadge: String,
+    val progressPercent: Int,
+    val isRunning: Boolean,
+    val isCompleted: Boolean,
+    val isFailed: Boolean,
+    val repoUrl: String? = null,
+    val buildUrl: String? = null,
+    val updatedAt: Long = 0L,
+    val dayLabel: String? = null,
+    val deliverables: List<com.example.brain.DailyDeliverable> = emptyList(),
+)
+
 data class JarvishUiState(
     val conversations: List<ConversationEntity> = emptyList(),
     val activeConversationId: Long? = null,
@@ -100,6 +116,13 @@ data class JarvishUiState(
     val handsFreeWakeEnabled: Boolean = true,
     val clipboardSnippet: ClipboardSnippet? = null,
     val statusBannerMessage: String? = null,
+    val missionActiveTitle: String? = null,
+    val missionActiveStage: String = "Idle",
+    val missionActiveProgress: Int = 0,
+    val missionActiveFailed: Boolean = false,
+    val missionProjects: List<MissionProjectItem> = emptyList(),
+    val cloudServerEndpoint: String? = null,
+    val isMissionBusy: Boolean = false,
 ) {
     val filteredConversations: List<ConversationEntity>
         get() = if (searchQuery.isBlank()) {

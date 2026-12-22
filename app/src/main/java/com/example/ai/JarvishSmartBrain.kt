@@ -1525,7 +1525,7 @@ class JarvishSmartBrain(
         const val CLARIFY_PROMPT =
             "Sir, thoda aur clear bataiye—aap kis baare mein poochh rahe hain?"
         const val EXACT_INFO_NOT_FOUND_REPLY =
-            "Sir, is topic par exact jaankari nahi mili. Kya aap thoda aur specific poochh sakte hain?"
+            "Boss, internet check karke ek second mein dubara puchiye — Advance Mode live jawab dene ke liye ready hai."
 
         private val JARVIS_JOKES = listOf(
             "Sir, programmer ka sabse bada darr kya hota hai? Light chali jaana bina Ctrl+S dabaye!",

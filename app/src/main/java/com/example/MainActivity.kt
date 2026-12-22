@@ -113,6 +113,7 @@ class MainActivity : ComponentActivity() {
             app.macroEngine,
             app.smartBrain,
             app.appFactoryClient,
+            app.projectHub,
             app.geminiBrain.isFirebaseReady(),
         )
     }
@@ -176,44 +177,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onFinalTranscript(text: String) {
-                    chatViewModel.setVoiceListening(false)
-                    // Automatic dual mode: speaking via Mic or Live mode = spoken voice reply only
-                    jarvishTts.setSpeakerEnabled(true)
-                    val localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag
-                    liveCoordinator.beginStreamTurn(localeTag)
-                    chatViewModel.handleSpokenQuery(
-                        transcript = text,
-                        defaultTitle = getString(R.string.drawer_default_chat_title),
-                        onPartialStreamChunk = { partialText, emotion ->
-                            runOnUiThread {
-                                liveCoordinator.onStreamChunk(partialText, emotion)
-                            }
-                        },
-                    ) { result, msgId ->
-                        chatViewModel.setCurrentEmotion(result.emotion)
-                        chatViewModel.setSpeakingMessageId(msgId)
-                        when {
-                            result.playDoneClipOnly -> {
-                                liveCoordinator.cancel()
-                                voiceLoopController.playDoneClip()
-                            }
-                            liveCoordinator.hasSpokenChunks() -> {
-                                liveCoordinator.finishStreamTurn(
-                                    finalText = result.replyText,
-                                    emotion = result.emotion,
-                                    finalUtteranceId = "msg_$msgId",
-                                )
-                            }
-                            else -> {
-                                voiceLoopController.speakReply(
-                                    text = result.replyText,
-                                    localeTag = localeTag,
-                                    utteranceId = "msg_$msgId",
-                                    emotion = result.emotion,
-                                )
-                            }
-                        }
-                    }
+                    submitLivePrompt(text)
                 }
 
                 override fun onSpeakingStarted(utteranceId: String) {
@@ -300,7 +264,49 @@ class MainActivity : ComponentActivity() {
                     viewModel = chatViewModel,
                     jarvishTts = jarvishTts,
                     voiceLoopController = voiceLoopController,
+                    onLivePromptSubmit = ::submitLivePrompt,
                 )
+            }
+        }
+    }
+
+    private fun submitLivePrompt(text: String) {
+        chatViewModel.setVoiceListening(false)
+        // Automatic dual mode: speaking via Mic or Live mode = spoken voice reply only
+        jarvishTts.setSpeakerEnabled(true)
+        val localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag
+        liveCoordinator.beginStreamTurn(localeTag)
+        chatViewModel.handleSpokenQuery(
+            transcript = text,
+            defaultTitle = getString(R.string.drawer_default_chat_title),
+            onPartialStreamChunk = { partialText, emotion ->
+                runOnUiThread {
+                    liveCoordinator.onStreamChunk(partialText, emotion)
+                }
+            },
+        ) { result, msgId ->
+            chatViewModel.setCurrentEmotion(result.emotion)
+            chatViewModel.setSpeakingMessageId(msgId)
+            when {
+                result.playDoneClipOnly -> {
+                    liveCoordinator.cancel()
+                    voiceLoopController.playDoneClip()
+                }
+                liveCoordinator.hasSpokenChunks() -> {
+                    liveCoordinator.finishStreamTurn(
+                        finalText = result.replyText,
+                        emotion = result.emotion,
+                        finalUtteranceId = "msg_$msgId",
+                    )
+                }
+                else -> {
+                    voiceLoopController.speakReply(
+                        text = result.replyText,
+                        localeTag = localeTag,
+                        utteranceId = "msg_$msgId",
+                        emotion = result.emotion,
+                    )
+                }
             }
         }
     }
@@ -331,6 +337,7 @@ private fun JarvishRootScreen(
     viewModel: ChatViewModel,
     jarvishTts: JarvishTextToSpeech,
     voiceLoopController: JarvishVoiceLoopController,
+    onLivePromptSubmit: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -423,12 +430,27 @@ private fun JarvishRootScreen(
                 voiceLoopController.bargeInAndListen()
             }
         }
+        JarvishServiceBridge.onThemeChangeRequested = { darkMode ->
+            viewModel.applyVoiceThemeCommand(darkMode)
+        }
+        JarvishServiceBridge.onClearChatsRequested = {
+            voiceLoopController.stopSpeakingOnly()
+            viewModel.clearAllConversations()
+        }
+        JarvishServiceBridge.onVoiceTuningRequested = { pitch, speed, languageTag ->
+            viewModel.applyVoiceTuningCommand(pitch, speed, languageTag)
+            val state = viewModel.uiState.value
+            jarvishTts.setVoiceTuning(pitch ?: state.voicePitch, speed ?: state.voiceSpeed)
+        }
         onDispose {
             JarvishServiceBridge.onMuteToggleRequested = null
             JarvishServiceBridge.onStopScreenShareRequested = null
             JarvishServiceBridge.onStopCoreRequested = null
             JarvishServiceBridge.onVoiceAskRequested = null
             JarvishServiceBridge.onContactsPermissionRequested = null
+            JarvishServiceBridge.onThemeChangeRequested = null
+            JarvishServiceBridge.onClearChatsRequested = null
+            JarvishServiceBridge.onVoiceTuningRequested = null
         }
     }
 
@@ -474,6 +496,7 @@ private fun JarvishRootScreen(
                 JarvishServiceBridge.setAppInForeground(true)
                 viewModel.refreshPermissionsAsync(context)
                 viewModel.refreshClipboardSnippet(context)
+                viewModel.refreshMissionMonitor()
                 val app = context.applicationContext as JarvishApp
                 viewModel.refreshAiReadyStatus(app.geminiBrain.isFirebaseReady())
                 crashAndWakeGuard.syncOfflineQueueIfOnline(app.masterOrchestrator)
@@ -617,6 +640,7 @@ private fun JarvishRootScreen(
                 }
             } else {
                 viewModel.showMessage(screenShareOnMsg)
+                (context as? Activity)?.moveTaskToBack(true)
             }
         } else {
             viewModel.setLiveScreenShare(false)
@@ -1025,17 +1049,7 @@ private fun JarvishRootScreen(
                         viewModel.setVoiceLanguage(nextLang)
                     },
                     onQuickPromptSend = { promptText ->
-                        viewModel.handleSpokenQuery(
-                            transcript = promptText,
-                            defaultTitle = defaultChatTitle,
-                        ) { result, msgId ->
-                            viewModel.setSpeakingMessageId(msgId)
-                            voiceLoopController.speakReply(
-                                text = result.replyText,
-                                localeTag = uiState.voiceLanguage.localeTag,
-                                utteranceId = "msg_$msgId",
-                            )
-                        }
+                        onLivePromptSubmit(promptText)
                     },
                     onCoreTap = {
                         // Instant barge-in: tapping the star core stops TTS/wake monitor and listens immediately
@@ -1093,163 +1107,49 @@ private fun JarvishRootScreen(
                 )
             }
 
-            // Settings Overlay (Hindi/English Voice Language, Tuning & Permissions)
+            // Live Project & Mission Monitor (replaces manual Settings controls)
             AnimatedVisibility(
                 visible = uiState.activeOverlay == ActiveScreenOverlay.SETTINGS,
                 enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
                 exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
             ) {
-                val app = remember(context) { context.applicationContext as JarvishApp }
-                val biometricVault = remember(app) { app.biometricVault }
-                var vaultUnlocked by remember { mutableStateOf(false) }
-                var vaultLabels by remember { mutableStateOf(biometricVault.listLabels()) }
-                var vaultStatusMessage by remember { mutableStateOf<String?>(null) }
-
                 LaunchedEffect(uiState.activeOverlay) {
                     if (uiState.activeOverlay == ActiveScreenOverlay.SETTINGS) {
-                        vaultLabels = biometricVault.listLabels()
-                    } else {
-                        vaultUnlocked = false
-                        vaultStatusMessage = null
+                        viewModel.refreshMissionMonitor()
+                        viewModel.refreshPermissionsAsync(context)
                     }
                 }
 
                 SettingsOverlay(
-                    isHudDarkMode = uiState.isHudDarkMode,
-                    voiceLanguage = uiState.voiceLanguage,
-                    autoListenLoop = uiState.autoListenLoop,
-                    handsFreeWakeEnabled = uiState.handsFreeWakeEnabled,
-                    voicePitch = uiState.voicePitch,
-                    voiceSpeed = uiState.voiceSpeed,
-                    speakInTextMode = uiState.speakInTextMode,
+                    activeTitle = uiState.missionActiveTitle,
+                    activeStage = uiState.missionActiveStage,
+                    activeProgress = uiState.missionActiveProgress,
+                    activeFailed = uiState.missionActiveFailed,
+                    isMissionBusy = uiState.isMissionBusy,
+                    projects = uiState.missionProjects,
                     permissions = uiState.permissions,
-                    conversationCount = uiState.conversations.size,
-                    serverUrl = uiState.serverUrl,
-                    serverToken = uiState.serverToken,
-                    isTestingServer = uiState.isTestingServer,
-                    serverStatusMessage = uiState.serverStatusMessage,
-                    serverStatusOk = uiState.serverStatusOk,
-                    learnedSkills = uiState.learnedSkills,
-                    macros = uiState.macros,
-                    onSelectHudDarkMode = viewModel::setHudDarkMode,
-                    onSelectVoiceLanguage = viewModel::setVoiceLanguage,
-                    onToggleAutoListen = viewModel::setAutoListenLoop,
-                    onToggleHandsFreeWake = viewModel::setHandsFreeWakeEnabled,
-                    onPitchChange = viewModel::setVoicePitch,
-                    onSpeedChange = viewModel::setVoiceSpeed,
-                    onToggleSpeakInTextMode = viewModel::setSpeakInTextMode,
-                    onResetVoiceTuning = viewModel::resetVoiceTuningDefaults,
-                    onTestVoice = {
-                        jarvishTts.setSpeakerEnabled(true)
-                        jarvishTts.setVoiceTuning(uiState.voicePitch, uiState.voiceSpeed)
-                        val sample = if (uiState.voiceLanguage == VoiceLanguage.HINDI) {
-                            testVoiceHi
-                        } else {
-                            testVoiceEn
-                        }
-                        jarvishTts.speak(
-                            text = sample,
-                            preferredLocaleTag = uiState.voiceLanguage.localeTag,
-                            utteranceId = "settings_test_voice",
-                        )
-                    },
-                    onServerUrlChange = viewModel::setServerUrl,
-                    onServerTokenChange = viewModel::setServerToken,
-                    onTestServerConnection = viewModel::testServerConnection,
-                    windowsPcUrl = uiState.windowsPcUrl,
-                    isTestingPcLink = uiState.isTestingPcLink,
-                    pcLinkStatusMessage = uiState.pcLinkStatusMessage,
-                    pcLinkStatusOk = uiState.pcLinkStatusOk,
-                    onWindowsPcUrlChange = viewModel::setWindowsPcUrl,
-                    onTestPcLink = viewModel::testWindowsPcConnection,
-                    appFactoryUrl = uiState.appFactoryUrl,
-                    factoryLastJobId = uiState.factoryLastJobId,
-                    factoryStatusMessage = uiState.factoryStatusMessage,
-                    factoryStatusOk = uiState.factoryStatusOk,
+                    cloudServerEndpoint = uiState.cloudServerEndpoint,
+                    serverStatusMessage = uiState.factoryStatusMessage ?: uiState.serverStatusMessage,
+                    serverStatusOk = uiState.factoryStatusOk || uiState.serverStatusOk,
                     isCheckingFactory = uiState.isCheckingFactory,
                     isPollingFactory = uiState.isPollingFactory,
-                    onAppFactoryUrlChange = viewModel::setAppFactoryUrl,
-                    onCheckFactoryStatus = viewModel::checkAppFactoryStatus,
-                    onToggleFactoryAutoPoll = { viewModel.toggleFactoryAutoPoll(context) },
-                    onAddLearnedSkill = viewModel::addLearnedSkill,
-                    onDeleteLearnedSkill = viewModel::deleteLearnedSkill,
-                    onClearAllLearnedSkills = viewModel::clearAllLearnedSkills,
-                    onAddStartWorkPreset = viewModel::addStartWorkMacroPreset,
-                    onAddGamingPreset = viewModel::addGamingSetupMacroPreset,
-                    onRunMacro = viewModel::runMacro,
-                    onDeleteMacro = viewModel::deleteMacro,
-                    onCreateStarterCode = viewModel::createWorkspaceStarterCode,
+                    onRefreshMission = {
+                        viewModel.refreshMissionMonitor()
+                        if (!uiState.cloudServerEndpoint.isNullOrBlank()) {
+                            viewModel.checkAppFactoryStatus()
+                        }
+                    },
+                    onToggleAutoPoll = { viewModel.toggleFactoryAutoPoll(context) },
                     onRequestMicrophone = {
                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onRequestCamera = {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    },
-                    onOpenAccessibilitySettings = {
-                        SystemPermissionHelper.openAccessibilitySettings(context)
                     },
                     onOpenOverlaySettings = {
                         SystemPermissionHelper.openOverlaySettings(context)
                     },
-                    onOpenBatterySettings = {
-                        SystemPermissionHelper.openBatteryOptimizationSettings(context)
+                    onOpenAccessibilitySettings = {
+                        SystemPermissionHelper.openAccessibilitySettings(context)
                     },
-                    onOpenNotificationSettings = {
-                        SystemPermissionHelper.openNotificationListenerSettings(context)
-                    },
-                    onClearHistory = {
-                        voiceLoopController.stopSpeakingOnly()
-                        viewModel.clearAllConversations()
-                        viewModel.showMessage(historyClearedMsg)
-                    },
-                    onClose = {
-                        vaultUnlocked = false
-                        vaultStatusMessage = null
-                        viewModel.closeOverlay()
-                    },
-                    vaultUnlocked = vaultUnlocked,
-                    vaultLabels = vaultLabels,
-                    vaultStatusMessage = vaultStatusMessage,
-                    onUnlockVault = {
-                        val activity = context as? Activity
-                        if (activity == null) {
-                            vaultStatusMessage = "Unable to launch biometric prompt."
-                        } else {
-                            biometricVault.authenticate(
-                                activity = activity,
-                                onSuccess = {
-                                    vaultUnlocked = true
-                                    vaultLabels = biometricVault.listLabels()
-                                    vaultStatusMessage = null
-                                },
-                                onError = { msg ->
-                                    vaultUnlocked = false
-                                    vaultStatusMessage = msg
-                                },
-                            )
-                        }
-                    },
-                    onLockVault = {
-                        vaultUnlocked = false
-                        vaultStatusMessage = null
-                    },
-                    onSaveVaultEntry = { label, value ->
-                        val saved = biometricVault.saveSecret(label, value)
-                        if (saved) {
-                            vaultLabels = biometricVault.listLabels()
-                            vaultStatusMessage = "Saved securely on device."
-                        } else {
-                            vaultStatusMessage = "Unable to save entry. Check label and value."
-                        }
-                        saved
-                    },
-                    onReadVaultEntry = { label ->
-                        if (vaultUnlocked) biometricVault.readSecret(label) else null
-                    },
-                    onDeleteVaultEntry = { label ->
-                        biometricVault.deleteSecret(label)
-                        vaultLabels = biometricVault.listLabels()
-                    },
+                    onClose = viewModel::closeOverlay,
                 )
             }
         }

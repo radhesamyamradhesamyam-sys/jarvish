@@ -72,7 +72,7 @@
             android:name=".services.JarvishCoreService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="mediaProjection|microphone" />
+            android:foregroundServiceType="microphone" />
 
         <!-- Compliant MediaProjection + Microphone Foreground Service -->
         <service

@@ -247,7 +247,8 @@ class JarvishScreenCaptureService : Service() {
             val buffer = plane.buffer
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * image.width
+            if (pixelStride <= 0 || image.width <= 0 || image.height <= 0) return null
+            val rowPadding = (rowStride - pixelStride * image.width).coerceAtLeast(0)
 
             val paddedWidth = image.width + rowPadding / pixelStride
             val paddedBitmap = Bitmap.createBitmap(
@@ -265,10 +266,13 @@ class JarvishScreenCaptureService : Service() {
                 paddedBitmap
             }
 
-            val output = ByteArrayOutputStream()
-            cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), output)
-            cropped.recycle()
-            output.toByteArray()
+            try {
+                val output = ByteArrayOutputStream()
+                cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), output)
+                output.toByteArray()
+            } finally {
+                if (!cropped.isRecycled) cropped.recycle()
+            }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed converting screen frame to JPEG", t)
             null

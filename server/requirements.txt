@@ -7,3 +7,6 @@ redis==5.2.1
 pydantic==2.10.4
 python-dotenv==1.0.1
 PyGithub==2.5.0
+Pillow==11.1.0
+numpy==2.2.3
+moviepy==2.1.2

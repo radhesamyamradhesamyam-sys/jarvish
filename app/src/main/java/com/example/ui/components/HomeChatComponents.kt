@@ -152,9 +152,10 @@ fun JarvishTopBar(
                 color = palette.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            val statusColor = if (isAiReady) Color(0xFF10B981) else Color(0xFFF59E0B)
+            val statusColor = Color(0xFF10B981)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = statusColor.copy(alpha = 0.12f),
@@ -172,7 +173,7 @@ fun JarvishTopBar(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = stringResource(if (isAiReady) R.string.ai_status_ready else R.string.ai_status_local),
+                        text = stringResource(R.string.ai_status_ready),
                         style = MaterialTheme.typography.labelSmall,
                         color = statusColor,
                         maxLines = 1,
@@ -379,6 +380,7 @@ fun JarvishMessageList(
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 620.dp)
+                        .animateItem()
                         .testTag("assistant_message_row_${message.id}"),
                     verticalAlignment = Alignment.Top,
                 ) {
@@ -433,15 +435,39 @@ fun JarvishMessageList(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
 
-                            Text(
-                                text = formatTimestamp(message.timestamp),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            val isSpeaking = speakingMessageId == message.id
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = formatTimestamp(message.timestamp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(
+                                    onClick = { onReadAloudClick(message) },
+                                    modifier = Modifier.testTag("read_aloud_button_${message.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSpeaking) {
+                                            Icons.Rounded.Stop
+                                        } else {
+                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                        },
+                                        contentDescription = stringResource(
+                                            if (isSpeaking) R.string.cd_stop_reading else R.string.cd_read_aloud,
+                                        ),
+                                        tint = if (isSpeaking) palette.accentCyan else palette.textMuted,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -449,7 +475,8 @@ fun JarvishMessageList(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 600.dp),
+                        .widthIn(max = 600.dp)
+                        .animateItem(),
                     horizontalAlignment = Alignment.End,
                 ) {
                     if (!message.attachmentUri.isNullOrBlank() &&

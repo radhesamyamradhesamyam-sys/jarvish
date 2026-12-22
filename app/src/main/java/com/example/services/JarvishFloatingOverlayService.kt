@@ -26,6 +26,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.example.MainActivity
 import com.example.R
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +47,10 @@ import kotlin.math.abs
  */
 class JarvishFloatingOverlayService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        android.util.Log.e("JarvishOverlay", "Unhandled overlay coroutine error", throwable)
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + exceptionHandler)
 
     private lateinit var windowManager: WindowManager
     private lateinit var layoutParams: WindowManager.LayoutParams
@@ -171,7 +175,7 @@ class JarvishFloatingOverlayService : Service() {
         // STAGE 1: Minimized Free-Draggable Cloud Circle (66dp x 66dp)
         val orb = JarvishCloudOrbView(this).apply {
             contentDescription = getString(R.string.cd_jarvish_core)
-            elevation = dp(10).toFloat()
+            elevation = 0f
         }
         root.addView(orb, FrameLayout.LayoutParams(dp(ORB_SIZE_DP), dp(ORB_SIZE_DP)))
         minimizedOrb = orb
@@ -275,7 +279,7 @@ class JarvishFloatingOverlayService : Service() {
         // 3. Center Glowing Cloud Pill (114dp x 58dp) -> Tap to collapse back to Stage 1 Circle
         val centerOrb = JarvishCloudOrbView(this).apply {
             contentDescription = getString(R.string.floating_orb_collapse)
-            elevation = dp(12).toFloat()
+            elevation = 0f
             isClickable = true
             isFocusable = true
             setOnClickListener {
@@ -787,7 +791,7 @@ class JarvishFloatingOverlayService : Service() {
     }
 
     companion object {
-        private const val ORB_SIZE_DP = 66
+        private const val ORB_SIZE_DP = 84
         private const val TAG_POPUP_ICON = "popup_icon"
         private const val TAG_POPUP_LABEL = "popup_label"
 

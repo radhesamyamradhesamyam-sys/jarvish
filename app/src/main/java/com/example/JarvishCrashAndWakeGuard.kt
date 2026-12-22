@@ -1,13 +1,9 @@
 package com.example
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -18,17 +14,12 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.automation.JarvishMasterOrchestrator
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.sqrt
 
 /**
- * Safety permission guard & hands-free voice wake detector for Jarvish.
- *
- * 1. Prevents crashes before voice or floating overlay actions by checking permissions safely.
- * 2. Runs a lightweight, single-threaded 16kHz PCM AudioRecord monitor while idle to wake
- *    Jarvish's SpeechRecognizer automatically on a clear nearby voice spike (RMS > 1800).
+ * Safety permission guard & network sync helper for Jarvish.
+ * Background AudioRecord wake monitoring has been intentionally removed so the single
+ * Main-Thread SpeechRecognizer instance has exclusive microphone access with zero
+ * Android mic-conflict popups.
  */
 class JarvishCrashAndWakeGuard(context: Context) {
 
@@ -38,10 +29,6 @@ class JarvishCrashAndWakeGuard(context: Context) {
 
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "JarvishWakeMonitor").apply { isDaemon = true }
-    }
-    private val isMonitoringFlag = AtomicBoolean(false)
 
     // 1. CRASH GUARD: Safe permission checks before any voice or floating orb action
     fun canRunVoice(activityContext: Context): Boolean {
@@ -83,7 +70,7 @@ class JarvishCrashAndWakeGuard(context: Context) {
         return true
     }
 
-    fun isMonitoring(): Boolean = isMonitoringFlag.get()
+    fun isMonitoring(): Boolean = false
 
     fun isNetworkAvailable(): Boolean = safeRun("isNetworkAvailable", false) {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -125,106 +112,16 @@ class JarvishCrashAndWakeGuard(context: Context) {
         }
     }
 
-    // 2. HANDS-FREE VOICE WAKE DETECTOR (Wakes SpeechRecognizer on nearby voice spike)
-    @SuppressLint("MissingPermission")
-    fun startHandsFreeWakeMonitor(callback: WakeCallback) {
-        if (!canRunVoice(appContext)) return
-        if (audioExecutor.isShutdown) return
-        if (!isMonitoringFlag.compareAndSet(false, true)) return
+    // No-op: duplicate AudioRecord wake monitor removed to prevent SpeechRecognizer mic conflicts.
+    fun startHandsFreeWakeMonitor(@Suppress("UNUSED_PARAMETER") callback: WakeCallback) = Unit
 
-        runCatching {
-            audioExecutor.execute {
-                val minBuffer = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                )
-                if (minBuffer <= 0) {
-                    isMonitoringFlag.set(false)
-                    return@execute
-                }
-
-                var recorder: AudioRecord? = null
-                try {
-                    val created = AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                        SAMPLE_RATE_HZ,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        minBuffer.coerceAtLeast(DEFAULT_BUFFER_BYTES),
-                    )
-                    if (created.state != AudioRecord.STATE_INITIALIZED) {
-                        created.release()
-                        isMonitoringFlag.set(false)
-                        return@execute
-                    }
-                    recorder = created
-                    val buffer = ShortArray((minBuffer / 2).coerceAtLeast(256))
-                    created.startRecording()
-
-                    if (created.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                        isMonitoringFlag.set(false)
-                        return@execute
-                    }
-
-                    while (isMonitoringFlag.get()) {
-                        val read = created.read(buffer, 0, buffer.size)
-                        if (read > 0) {
-                            var sum = 0.0
-                            for (i in 0 until read) {
-                                val sample = buffer[i].toDouble()
-                                sum += sample * sample
-                            }
-                            val rms = sqrt(sum / read)
-                            if (rms > WAKE_RMS_THRESHOLD) {
-                                isMonitoringFlag.set(false)
-                                // Release AudioRecord BEFORE waking SpeechRecognizer on main thread
-                                runCatching { created.stop() }
-                                runCatching { created.release() }
-                                recorder = null
-                                mainHandler.post {
-                                    callback.onVoiceWakeDetected()
-                                }
-                                return@execute
-                            }
-                        } else if (read < 0) {
-                            // Audio hardware error or mic stolen by another app
-                            break
-                        }
-                    }
-                } catch (e: SecurityException) {
-                    Log.w(TAG, "Wake monitor blocked by missing mic permission", e)
-                } catch (e: IllegalStateException) {
-                    Log.w(TAG, "Wake monitor interrupted by audio state", e)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Wake monitor stopped safely", t)
-                } finally {
-                    isMonitoringFlag.set(false)
-                    recorder?.let { r ->
-                        runCatching { r.stop() }
-                        runCatching { r.release() }
-                    }
-                }
-            }
-        }.onFailure {
-            isMonitoringFlag.set(false)
-        }
-    }
-
-    fun stopWakeMonitor() {
-        isMonitoringFlag.set(false)
-    }
+    fun stopWakeMonitor() = Unit
 
     fun release() {
-        isMonitoringFlag.set(false)
         mainHandler.removeCallbacksAndMessages(null)
-        runCatching { audioExecutor.shutdownNow() }
     }
 
     companion object {
         private const val TAG = "JarvishWakeGuard"
-        private const val SAMPLE_RATE_HZ = 16000
-        private const val DEFAULT_BUFFER_BYTES = 2048
-        const val WAKE_RMS_THRESHOLD = 1800.0
     }
 }

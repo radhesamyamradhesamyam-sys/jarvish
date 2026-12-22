@@ -31,7 +31,8 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand reads via rootInActiveWindow keep CPU usage minimal.
+        // Execute any pending YouTube auto-play or WhatsApp auto-send actions cleanly
+        com.example.actions.JarvishAutoAccessibilityBridge.onScreenUpdated(this)
     }
 
     override fun onInterrupt() {

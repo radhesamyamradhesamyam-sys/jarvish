@@ -102,6 +102,7 @@ class JarvishHybridBrain(
             dailyActionsHelper = dailyActionsHelper,
             biometricVault = biometricVault,
         ),
+    private val enterpriseMemoryHub: com.example.brain.JarvishEnterpriseMemoryHub? = null,
 ) {
     private val appContext = context.applicationContext
 
@@ -115,13 +116,99 @@ class JarvishHybridBrain(
             if (daily.handled) {
                 return@setLocalTaskRunner daily.replyText
             }
-            val exec = kotlinx.coroutines.runBlocking { systemExecutor.execute(rawSubCommand) }
-            if (exec.executed) exec.label ?: "Done" else null
+            val exec = runCatching {
+                kotlinx.coroutines.runBlocking { systemExecutor.execute(rawSubCommand) }
+            }.getOrNull()
+            if (exec?.executed == true) exec.label ?: "Done" else null
         }
     }
 
     suspend fun testWindowsPcConnection(): com.example.automation.PcLinkResult =
         pcLink.sendToWindowsPcSuspend("ping")
+
+    private fun handleAutonomousSystemControl(raw: String): Pair<String, String>? {
+        val lower = raw.trim().lowercase(Locale.ROOT)
+        if (lower.isEmpty()) return null
+
+        // Theme switching (Pearl Light / Obsidian Dark)
+        when {
+            lower.contains("dark mode") || lower.contains("dark theme") || lower.contains("obsidian mode") ||
+                lower.contains("obsidian theme") || lower.contains("night mode") -> {
+                JarvishServiceBridge.onThemeChangeRequested?.invoke(true)
+                settingsManager?.setHudDarkMode(true)
+                return "Ji Boss, Obsidian Dark HUD theme active kar diya hai." to "SERIOUS"
+            }
+            lower.contains("light mode") || lower.contains("light theme") || lower.contains("white mode") ||
+                lower.contains("pearl mode") || lower.contains("day mode") -> {
+                JarvishServiceBridge.onThemeChangeRequested?.invoke(false)
+                settingsManager?.setHudDarkMode(false)
+                return "Ji Boss, Clean Pearl White theme active kar diya hai." to "HAPPY"
+            }
+            lower == "toggle theme" || lower.contains("theme change") || lower.contains("theme badlo") ||
+                lower.contains("switch theme") -> {
+                JarvishServiceBridge.onThemeChangeRequested?.invoke(null)
+                return "Ji Boss, theme switch kar diya hai." to "HAPPY"
+            }
+        }
+
+        // Clear conversation history
+        if (lower == "clear chat" || lower == "clear chats" || lower == "clear history" ||
+            lower.contains("delete all chat") || lower.contains("sab chat delete") ||
+            lower.contains("saare chat") || lower.contains("chat saaf karo") ||
+            lower.contains("history clear karo") || lower.contains("clear all conversation")
+        ) {
+            JarvishServiceBridge.onClearChatsRequested?.invoke()
+            return "Ji Boss, saari saved conversations clear kar di hain." to "SERIOUS"
+        }
+
+        // Autonomous voice speed, pitch, and language adjustments
+        val currentSpeed = settingsManager?.getVoiceSpeed() ?: UshaSettingsManager.DEFAULT_SPEED
+        val currentPitch = settingsManager?.getVoicePitch() ?: UshaSettingsManager.DEFAULT_PITCH
+        when {
+            lower.contains("speak faster") || lower.contains("talk faster") || lower.contains("tez bolo") ||
+                lower.contains("fast bolo") || lower.contains("speed badhao") -> {
+                val next = (currentSpeed + 0.15f).coerceIn(UshaSettingsManager.MIN_SPEED, UshaSettingsManager.MAX_SPEED)
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(null, next, null)
+                settingsManager?.setVoiceSpeed(next)
+                return "Ji Boss, meri voice speed tez kar di hai (${String.format(Locale.US, "%.2f", next)}x)." to "EXCITED"
+            }
+            lower.contains("speak slower") || lower.contains("talk slower") || lower.contains("dheere bolo") ||
+                lower.contains("slow bolo") || lower.contains("speed kam") -> {
+                val next = (currentSpeed - 0.15f).coerceIn(UshaSettingsManager.MIN_SPEED, UshaSettingsManager.MAX_SPEED)
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(null, next, null)
+                settingsManager?.setVoiceSpeed(next)
+                return "Ji Boss, ab main dheere aur clear bolunga (${String.format(Locale.US, "%.2f", next)}x)." to "CARING"
+            }
+            lower.contains("deep voice") || lower.contains("bhaari aawaz") || lower.contains("bhari aawaz") ||
+                lower.contains("lower pitch") -> {
+                val next = (currentPitch - 0.10f).coerceIn(UshaSettingsManager.MIN_PITCH, UshaSettingsManager.MAX_PITCH)
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(next, null, null)
+                settingsManager?.setVoicePitch(next)
+                return "Ji Boss, voice pitch aur deep set kar di hai." to "SERIOUS"
+            }
+            lower.contains("reset voice") || lower.contains("normal voice") || lower.contains("normal speed") -> {
+                val defPitch = UshaSettingsManager.DEFAULT_PITCH
+                val defSpeed = UshaSettingsManager.DEFAULT_SPEED
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(defPitch, defSpeed, null)
+                settingsManager?.setVoicePitch(defPitch)
+                settingsManager?.setVoiceSpeed(defSpeed)
+                return "Ji Boss, voice pitch aur speed default autonomous mode par reset kar di hai." to "NEUTRAL"
+            }
+            lower.contains("hindi mein bolo") || lower.contains("switch to hindi") ||
+                lower.contains("speak in hindi") || lower == "hindi mode" -> {
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(null, null, "hi-IN")
+                settingsManager?.setVoiceLanguage("hi-IN")
+                return "जी बॉस, अब मैं हिन्दी में बात करूँगा।" to "HAPPY"
+            }
+            lower.contains("english mein bolo") || lower.contains("switch to english") ||
+                lower.contains("speak in english") || lower == "english mode" -> {
+                JarvishServiceBridge.onVoiceTuningRequested?.invoke(null, null, "en-IN")
+                settingsManager?.setVoiceLanguage("en-IN")
+                return "Yes Boss, switching to English voice mode." to "HAPPY"
+            }
+        }
+        return null
+    }
 
     suspend fun process(
         userInput: String,
@@ -180,10 +267,46 @@ class JarvishHybridBrain(
             )
         }
 
-        // Real offline ML Kit Vision for Photo / Camera captures (never search "Camera capture" on the web!)
+        // Real Gemini Multimodal Vision for Photo / Camera captures (offline ML Kit fallback only if unavailable)
         if (skillDepth == 0 && !attachmentUri.isNullOrBlank() &&
             (attachmentType == "photo" || attachmentType == "camera")
         ) {
+            if (geminiBrain.isFirebaseReady()) {
+                when (
+                    val visionRes = geminiBrain.analyzeImageUri(
+                        uriString = attachmentUri,
+                        userPrompt = trimmed,
+                        isVoiceMode = isVoiceMode,
+                        preferHindi = preferHindi,
+                    )
+                ) {
+                    is com.example.core.GeminiResult.Success -> {
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = visionRes.text,
+                                executedDeviceCommand = false,
+                                isPlaceholderAi = false,
+                                emotion = visionRes.emotion,
+                            ),
+                            recordTopic = "Photo analysis",
+                            recordIntent = BrainIntent.FACTUAL,
+                        )
+                    }
+                    is com.example.core.GeminiResult.Error -> {
+                        if (!visionRes.isTransientNetwork) {
+                            return@withContext finalizeResult(
+                                HybridBrainResult(
+                                    replyText = visionRes.message,
+                                    executedDeviceCommand = false,
+                                    isPlaceholderAi = false,
+                                ),
+                                recordTopic = "Photo analysis",
+                                recordIntent = BrainIntent.FACTUAL,
+                            )
+                        }
+                    }
+                }
+            }
             val visionReply = visionAnalyzer.analyzePhoto(attachmentUri, trimmed)
             return@withContext finalizeResult(
                 HybridBrainResult(
@@ -194,6 +317,46 @@ class JarvishHybridBrain(
                 recordTopic = "Photo analysis",
                 recordIntent = BrainIntent.FACTUAL,
             )
+        }
+
+        // Real Gemini Multimodal Vision for attached Screen Share frames when user asks to read/explain the screen
+        // (allow voice/text device commands, vision gestures, app builds & cartoon orders to execute first)
+        if (skillDepth == 0 && attachmentType == "screen" &&
+            (trimmed.isBlank() || isScreenReadRequest(trimmed.lowercase(Locale.ROOT)))
+        ) {
+            val snapshot = captureActiveScreenContext()
+            return@withContext finalizeResult(
+                buildConciseScreenAnswer(
+                    snapshot = snapshot,
+                    preferHindi = preferHindi,
+                    responseMode = responseMode,
+                    userPrompt = trimmed.ifBlank {
+                        if (preferHindi) {
+                            "Is screen ko dekho aur Hindi/Hinglish mein samjhao."
+                        } else {
+                            "Look at this screen and explain what is visible."
+                        }
+                    },
+                ),
+                recordTopic = "Screen content",
+                recordIntent = BrainIntent.ACTION,
+            )
+        }
+
+        // Autonomous AI System Control: theme, clear chats, voice speed/pitch/language via voice or chat
+        if (skillDepth == 0) {
+            val sysCmdReply = handleAutonomousSystemControl(trimmed)
+            if (sysCmdReply != null) {
+                return@withContext finalizeResult(
+                    HybridBrainResult(
+                        replyText = sysCmdReply.first,
+                        executedDeviceCommand = true,
+                        emotion = sysCmdReply.second,
+                    ),
+                    recordTopic = "System Control",
+                    recordIntent = BrainIntent.ACTION,
+                )
+            }
         }
 
         // 0. Check rolling 6-turn context follow-ups ("ise kholo"), continuous memory,
@@ -374,6 +537,68 @@ class JarvishHybridBrain(
                         recordIntent = BrainIntent.ACTION,
                     )
                 }
+                appFactoryClient.isCartoonStudioCommand(lowerPc) -> {
+                    val parsed = appFactoryClient.parseCartoonRequest(trimmed)
+                    val reply = if (parsed != null) {
+                        val (title, storyIdea, style) = parsed
+                        appFactoryClient.orderCartoonProduction(
+                            title = title,
+                            storyIdea = storyIdea,
+                            style = style,
+                            publishYouTube = true,
+                        )
+                    } else {
+                        com.example.automation.FactoryBuildResult(
+                            success = false,
+                            message = "Boss, cartoon story idea batayein, jaise: \"cartoon banao Mowgli aur sher ki kahani\".",
+                        )
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply.message, executedDeviceCommand = reply.success),
+                        recordTopic = "2D Cartoon Studio",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+            }
+        }
+
+        // Autonomous post-screen-share Account Navigation & Vision-Guided Multi-Touch / Gaming Gestures
+        if (skillDepth == 0) {
+            val lowerDevice = trimmed.lowercase(Locale.ROOT)
+            val accountNav = screenActionPipeline.tryOpenAccountSettings(lowerDevice)
+            if (accountNav != null) {
+                return@withContext finalizeResult(
+                    HybridBrainResult(
+                        replyText = accountNav.second,
+                        executedDeviceCommand = accountNav.first,
+                    ),
+                    recordTopic = "Account Navigation",
+                    recordIntent = BrainIntent.ACTION,
+                )
+            }
+            if (screenActionPipeline.isVisionGestureCommand(lowerDevice)) {
+                JarvishServiceBridge.publishDeviceAction(
+                    id = "device_gesture",
+                    title = trimmed.take(38),
+                    stage = "Vision Scanning Screen",
+                    progressPercent = 30,
+                )
+                val frame = JarvishScreenCaptureService.captureFrameNow()
+                    ?: JarvishServiceBridge.latestFrameJpeg.value
+                if (frame != null && geminiBrain.isFirebaseReady()) {
+                    val plan = geminiBrain.locateScreenAction(frame, trimmed)
+                    if (plan != null) {
+                        val (ok, msg) = screenActionPipeline.executeVisionGesture(plan, trimmed)
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = msg,
+                                executedDeviceCommand = ok,
+                            ),
+                            recordTopic = "Vision Gesture",
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
+                }
             }
         }
 
@@ -383,7 +608,7 @@ class JarvishHybridBrain(
             if (isVaultCommand(lowerForQueue)) {
                 val count = screenActionPipeline.vaultEntryCount()
                 val bioReady = if (screenActionPipeline.isBiometricAvailable()) "Biometric ready" else "Device credential"
-                val reply = "Sir, aapka Security Vault encrypted aur locked hai ($count entries, $bioReady). Unlock karke dekhne ya save karne ke liye Settings -> Security Vault kholiye."
+                val reply = "Sir, aapka Security Vault encrypted aur locked hai ($count entries, $bioReady). Sabhi system controls ab mere AI brain se managed hain."
                 return@withContext finalizeResult(
                     HybridBrainResult(replyText = reply, executedDeviceCommand = false),
                     recordTopic = "Security Vault",
@@ -397,6 +622,60 @@ class JarvishHybridBrain(
                     recordTopic = "Projects Hub",
                     recordIntent = BrainIntent.ACTION,
                 )
+            }
+            com.example.brain.JarvishAgencySyncClient.parseMultiDayOrder(trimmed)?.let { order ->
+                val baseUrl = appFactoryClient.getConfiguredBaseUrl().orEmpty()
+                val token = settingsManager?.getServerToken().orEmpty()
+                val agencyClient = com.example.brain.JarvishAgencySyncClient(baseUrl, token)
+                val agencyReply = agencyClient.startMultiDayOrder(
+                    title = order.title,
+                    instructions = order.instructions,
+                    agentRole = order.agentRole,
+                    durationDays = order.durationDays,
+                )
+                val started = baseUrl.isNotBlank() &&
+                    !agencyReply.startsWith("माफ़ कीजिए") &&
+                    !agencyReply.startsWith("Boss, server")
+                com.example.services.JarvishServiceBridge.publishDeviceAction(
+                    id = "agency_order",
+                    title = order.title,
+                    stage = "Day 0/${order.durationDays} • ${order.agentRole}",
+                    progressPercent = if (started) 10 else 0,
+                    isFailed = !started,
+                    isCompleted = false,
+                )
+                return@withContext finalizeResult(
+                    HybridBrainResult(
+                        replyText = agencyReply,
+                        executedDeviceCommand = started,
+                        isPlaceholderAi = false,
+                    ),
+                    recordTopic = order.title,
+                    recordIntent = BrainIntent.ACTION,
+                )
+            }
+            if (!masterOrchestrator.isCompoundCommand(trimmed)) {
+                com.example.actions.JarvishOnlineActionEngine
+                    .executeOnlineCommand(appContext, trimmed, preferHindi)
+                    ?.let { actionReply ->
+                        com.example.services.JarvishServiceBridge.publishDeviceAction(
+                            id = "online_action",
+                            title = "Online Action",
+                            stage = actionReply,
+                            progressPercent = 100,
+                            isFailed = false,
+                            isCompleted = true,
+                        )
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = actionReply,
+                                executedDeviceCommand = true,
+                                isPlaceholderAi = false,
+                            ),
+                            recordTopic = trimmed.take(40),
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
             }
             if (masterOrchestrator.isSyncCommand(lowerForQueue)) {
                 val pendingBefore = masterOrchestrator.getQueuedOfflineJobs().size
@@ -919,6 +1198,23 @@ class JarvishHybridBrain(
         // NET_QUERY: Catch unclear, single-character, or gibberish input naturally
         // (unless a rolling 6-turn follow-up like "aur" or "more" resolves it).
         val query = payload.ifBlank { trimmed }
+        if (skillDepth == 0 && attachmentType == "screen" &&
+            (screenContext?.hasContent == true || JarvishServiceBridge.latestFrameJpeg.value != null)
+        ) {
+            val snapshot = screenContext ?: captureActiveScreenContext()
+            if (snapshot.hasContent) {
+                return@withContext finalizeResult(
+                    buildConciseScreenAnswer(
+                        snapshot = snapshot,
+                        preferHindi = preferHindi,
+                        responseMode = responseMode,
+                        userPrompt = query,
+                    ),
+                    recordTopic = "Screen Vision Q&A",
+                    recordIntent = BrainIntent.ACTION,
+                )
+            }
+        }
         if (!smartBrain.hasFollowUpContext(query) && isUnclearInput(query)) {
             return@withContext finalizeResult(
                 HybridBrainResult(
@@ -930,16 +1226,51 @@ class JarvishHybridBrain(
             )
         }
 
+        // Instant Hindi/Hinglish voice/text app launcher before calling cloud Gemini
+        if (skillDepth == 0) {
+            com.example.actions.JarvishAppLauncher
+                .tryOpenAppFromCommand(appContext, query, preferHindi)
+                ?.let { launchReply ->
+                    val opened = launchReply.startsWith("जी सर,") || launchReply.startsWith("Opening ")
+                    com.example.services.JarvishServiceBridge.publishDeviceAction(
+                        id = "app_launch",
+                        title = "App Launcher",
+                        stage = launchReply,
+                        progressPercent = if (opened) 100 else 0,
+                        isFailed = !opened,
+                        isCompleted = opened,
+                    )
+                    return@withContext finalizeResult(
+                        HybridBrainResult(
+                            replyText = launchReply,
+                            executedDeviceCommand = opened,
+                            isPlaceholderAi = false,
+                        ),
+                        recordTopic = query.take(40),
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+        }
+
         // Route conversational queries through Firebase AI Logic (Gemini) first,
         // keeping local smartBrain as an offline / transient-network fallback.
         if (geminiBrain.isFirebaseReady()) {
             when (
-                val geminiRes = geminiBrain.generateReply(
-                    userPrompt = query,
-                    isVoiceMode = isVoiceMode,
-                    preferHindi = preferHindi,
-                    onPartialChunk = onPartialChunk,
-                )
+                val geminiRes = if (enterpriseMemoryHub != null) {
+                    enterpriseMemoryHub.askAndLearn(
+                        userQuery = query,
+                        isVoiceMode = isVoiceMode,
+                        preferHindi = preferHindi,
+                        onPartialChunk = onPartialChunk,
+                    )
+                } else {
+                    geminiBrain.generateReply(
+                        userPrompt = query,
+                        isVoiceMode = isVoiceMode,
+                        preferHindi = preferHindi,
+                        onPartialChunk = onPartialChunk,
+                    )
+                }
             ) {
                 is com.example.core.GeminiResult.Success -> {
                     smartBrain.recordTurn(
@@ -962,11 +1293,30 @@ class JarvishHybridBrain(
                             isPlaceholderAi = false,
                         )
                     }
+                    // On transient network error, only fall back to local smartBrain if it has a real answer
+                    val (smartReply, actionToRun) = smartBrain.askSuspend(query, responseMode)
+                    if (smartReply != JarvishSmartBrain.EXACT_INFO_NOT_FOUND_REPLY) {
+                        val ranAction = if (!actionToRun.isNullOrBlank()) {
+                            systemExecutor.execute(actionToRun).executed
+                        } else {
+                            false
+                        }
+                        return@withContext HybridBrainResult(
+                            replyText = smartReply,
+                            executedDeviceCommand = ranAction,
+                            isPlaceholderAi = false,
+                        )
+                    }
+                    return@withContext HybridBrainResult(
+                        replyText = geminiRes.message,
+                        executedDeviceCommand = false,
+                        isPlaceholderAi = false,
+                    )
                 }
             }
         }
 
-        // 4-Layer JarvishSmartBrain.ask() fallback with 6-turn context, 4-way intent & mode formatting
+        // 4-Layer JarvishSmartBrain.ask() offline fallback when Firebase AI is unavailable
         val (smartReply, actionToRun) = smartBrain.askSuspend(query, responseMode)
         val ranAction = if (!actionToRun.isNullOrBlank()) {
             systemExecutor.execute(actionToRun).executed
@@ -1243,6 +1593,7 @@ class JarvishHybridBrain(
                         replyText = visionRes.text,
                         executedDeviceCommand = true,
                         isPlaceholderAi = false,
+                        emotion = visionRes.emotion,
                     )
                 }
                 is com.example.core.GeminiResult.Error -> {
@@ -1340,7 +1691,8 @@ class JarvishHybridBrain(
     }
 
     private fun findAndLaunchInstalledAppByLabel(query: String): String? {
-        return appAndBuildHelper.launchAppByFuzzyName(query)
+        return com.example.actions.JarvishAppLauncher.launchByAliasOrName(appContext, query)
+            ?: appAndBuildHelper.launchAppByFuzzyName(query)
     }
 
     private fun accessibilityResult(
@@ -1377,6 +1729,14 @@ class JarvishHybridBrain(
         appHindi: String,
         preferHindi: Boolean,
     ): HybridBrainResult {
+        JarvishServiceBridge.publishDeviceAction(
+            id = "device_launch",
+            title = "Open $appEnglish",
+            stage = if (launched) "Launched" else "Not Found",
+            progressPercent = if (launched) 100 else 20,
+            isCompleted = launched,
+            isFailed = !launched,
+        )
         return if (launched) {
             HybridBrainResult(
                 replyText = "Ji Sir, $appEnglish khol raha hoon.",

@@ -1,7 +1,9 @@
 package com.example.core
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.util.Log
 import com.example.ai.JarvishResponseFormatter
 import com.google.firebase.Firebase
@@ -13,15 +15,18 @@ import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 enum class JarvishEmotion {
@@ -49,6 +54,23 @@ sealed interface GeminiResult {
     data class Error(val message: String, val isTransientNetwork: Boolean = false) : GeminiResult
 }
 
+data class LearnedMemoryDraft(
+    val fact: String,
+    val category: String,
+    val importance: Int,
+)
+
+data class ScreenActionPlan(
+    val action: String, // TAP, LONG_PRESS, SWIPE, MULTI_TAP, MULTI_HOLD, SCROLL_DOWN, SCROLL_UP, PINCH_IN, PINCH_OUT, BACK, HOME, NONE
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val x2: Float = 0.5f,
+    val y2: Float = 0.5f,
+    val points: List<Pair<Float, Float>> = emptyList(),
+    val durationMs: Long = 100L,
+    val spokenReply: String = "",
+)
+
 /**
  * Firebase AI Logic brain for Jarvish (no API key required — secured via App Check).
  * - Uses gemini-4-hydrogen (ThinkingLevel.LOW) with automatic failover to
@@ -71,6 +93,7 @@ class JarvishGeminiBrain(context: Context) {
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         systemInstruction = content { text(instructionText) },
+        tools = listOf(Tool.googleSearch()),
         generationConfig = generationConfig {
             temperature = 0.85f
             topP = 0.95f
@@ -92,10 +115,69 @@ class JarvishGeminiBrain(context: Context) {
     private val fallbackVoiceModel by lazy {
         createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, VOICE_SYSTEM_INSTRUCTION)
     }
+    private val primaryVisionActionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            systemInstruction = content { text(VISION_ACTION_SYSTEM_INSTRUCTION) },
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                topP = 0.9f
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+        )
+    }
+    private val fallbackVisionActionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            systemInstruction = content { text(VISION_ACTION_SYSTEM_INSTRUCTION) },
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                topP = 0.9f
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+        )
+    }
+    private val primaryLearnerModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                topP = 0.9f
+                maxOutputTokens = 512
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+        )
+    }
+    private val fallbackLearnerModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            generationConfig = generationConfig {
+                temperature = 0.1f
+                topP = 0.9f
+                maxOutputTokens = 512
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+        )
+    }
+
+    @Volatile
+    private var lastCallSucceeded: Boolean = false
 
     fun isFirebaseReady(): Boolean = runCatching {
         FirebaseApp.getApps(appContext).isNotEmpty()
     }.getOrDefault(false)
+
+    fun isLiveOnline(): Boolean = isFirebaseReady() || lastCallSucceeded
 
     fun clearHistory() {
         synchronized(historyLock) {
@@ -263,6 +345,7 @@ class JarvishGeminiBrain(context: Context) {
                 }
 
                 recordTurn(cleanedPrompt, formatted)
+                lastCallSucceeded = true
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
@@ -334,6 +417,7 @@ class JarvishGeminiBrain(context: Context) {
                 } else {
                     JarvishResponseFormatter.cleanTextKeepingLines(stripped)
                 }
+                lastCallSucceeded = true
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
@@ -352,11 +436,275 @@ class JarvishGeminiBrain(context: Context) {
         }
     }
 
+    /**
+     * Vision-guided UI / Gaming coordinate locator returning normalized (0..1) gesture plans
+     * for [com.example.services.JarvishAccessibilityService].
+     */
+    suspend fun locateScreenAction(
+        jpegBytes: ByteArray,
+        instruction: String,
+    ): ScreenActionPlan? {
+        if (!isFirebaseReady() || instruction.isBlank()) return null
+        val bitmap = runCatching {
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
+        }.getOrNull() ?: return null
+
+        val prompt = content {
+            image(bitmap)
+            text(
+                "Boss command: \"$instruction\". Return ONLY the JSON action plan with normalized coordinates between 0.0 and 1.0.",
+            )
+        }
+
+        return try {
+            val raw = runWithFallback(primaryVisionActionModel, fallbackVisionActionModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString().trim()
+            }
+            parseScreenActionPlan(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "locateScreenAction failed safely", e)
+            null
+        } finally {
+            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+        }
+    }
+
+    private fun parseScreenActionPlan(raw: String): ScreenActionPlan? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start == -1 || end <= start) return null
+        val jsonStr = raw.substring(start, end + 1)
+        return runCatching {
+            val obj = org.json.JSONObject(jsonStr)
+            val action = obj.optString("action", "NONE").trim().uppercase()
+            val x = obj.optDouble("x", 0.5).toFloat().coerceIn(0.02f, 0.98f)
+            val y = obj.optDouble("y", 0.5).toFloat().coerceIn(0.02f, 0.98f)
+            val x2 = obj.optDouble("x2", x.toDouble()).toFloat().coerceIn(0.02f, 0.98f)
+            val y2 = obj.optDouble("y2", y.toDouble()).toFloat().coerceIn(0.02f, 0.98f)
+            val durationMs = obj.optLong("durationMs", if (action == "SWIPE") 320L else if (action.contains("HOLD") || action == "LONG_PRESS") 650L else 95L)
+                .coerceIn(40L, 4_000L)
+            val spoken = obj.optString("spoken", "").trim()
+            val ptsArr = obj.optJSONArray("points")
+            val pts = buildList {
+                if (ptsArr != null) {
+                    for (i in 0 until minOf(ptsArr.length(), 5)) {
+                        val p = ptsArr.optJSONObject(i) ?: continue
+                        val px = p.optDouble("x", Double.NaN)
+                        val py = p.optDouble("y", Double.NaN)
+                        if (px.isFinite() && py.isFinite()) {
+                            add(px.toFloat().coerceIn(0.02f, 0.98f) to py.toFloat().coerceIn(0.02f, 0.98f))
+                        }
+                    }
+                }
+            }
+            ScreenActionPlan(
+                action = action,
+                x = x,
+                y = y,
+                x2 = x2,
+                y2 = y2,
+                points = pts,
+                durationMs = durationMs,
+                spokenReply = spoken,
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Silent background self-learning extractor using Firebase AI Logic.
+     * Returns a concise 1-sentence lesson if Boss shared a preference, name, goal, rule,
+     * or correction; otherwise returns null.
+     */
+    suspend fun extractMemoryLesson(
+        userMsg: String,
+        jarvishReply: String,
+    ): String? {
+        if (!isFirebaseReady() || userMsg.isBlank() || jarvishReply.isBlank()) return null
+        val prompt = """
+Analyze this conversation between Boss and JARVIS:
+Boss: "${userMsg.take(600)}"
+JARVIS: "${jarvishReply.take(800)}"
+Did Boss share any personal preference, name, project goal, rule, or correct a mistake?
+If YES, summarize the exact lesson in 1 short plain sentence (max 18 words, no markdown).
+If NO, reply strictly with: NONE
+""".trimIndent()
+        return try {
+            val raw = runWithFallback(primaryLearnerModel, fallbackLearnerModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(content { text(prompt) }).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString().trim()
+            }
+            val cleaned = raw.replace(Regex("[*#_`]"), "").trim().removePrefix("-").trim()
+            if (cleaned.equals("NONE", ignoreCase = true) ||
+                cleaned.startsWith("NONE", ignoreCase = true) ||
+                cleaned.length <= 5
+            ) {
+                null
+            } else {
+                cleaned.take(220)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Silent lesson extraction skipped safely", e)
+            null
+        }
+    }
+
+    /**
+     * Structured JSON self-learning extractor using Firebase AI Logic.
+     * Extracts durable Boss facts (name, preferences, project goals, rules, corrections)
+     * with category and importance score (1..5). Returns empty list on failure or no durable facts.
+     */
+    suspend fun extractStructuredMemories(
+        userMsg: String,
+        jarvishReply: String,
+    ): List<LearnedMemoryDraft> {
+        if (!isFirebaseReady() || userMsg.isBlank() || jarvishReply.isBlank()) return emptyList()
+        val prompt = """
+Boss aur JARVIS ki baat dekh. Sirf Boss ki kahi hui durable baatein nikaal:
+naam, pasand/napasand, project goal, rule, ya galti ka correction.
+Sirf JSON array de, koi aur text nahi. Format:
+[{"fact":"short sentence","category":"preference|name|project|rule|correction","importance":1-5}]
+Kuch na mile to: []
+Boss: "${userMsg.take(600)}"
+JARVIS: "${jarvishReply.take(800)}"
+""".trimIndent()
+        return try {
+            val raw = runWithFallback(primaryLearnerModel, fallbackLearnerModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(content { text(prompt) }).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+                buffer.toString().trim()
+            }
+            parseLearnedMemories(raw)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Structured memory extraction skipped safely", e)
+            emptyList()
+        }
+    }
+
+    private fun parseLearnedMemories(raw: String): List<LearnedMemoryDraft> {
+        val cleaned = raw.replace("```json", "").replace("```", "").trim()
+        val start = cleaned.indexOf('[')
+        val end = cleaned.lastIndexOf(']')
+        if (start == -1 || end <= start) return emptyList()
+        val jsonSlice = cleaned.substring(start, end + 1)
+        val allowedCategories = setOf("preference", "name", "project", "rule", "correction")
+        return runCatching {
+            val arr = org.json.JSONArray(jsonSlice)
+            buildList {
+                for (i in 0 until minOf(arr.length(), 10)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val fact = obj.optString("fact", "")
+                        .replace(Regex("[*#_`]"), "")
+                        .trim()
+                    if (fact.length < 6) continue
+                    val rawCat = obj.optString("category", "preference").trim().lowercase()
+                    val category = if (rawCat in allowedCategories) rawCat else "preference"
+                    val importance = obj.optInt("importance", 3).coerceIn(1, 5)
+                    add(
+                        LearnedMemoryDraft(
+                            fact = fact.take(240),
+                            category = category,
+                            importance = importance,
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Multimodal Photo / Camera URI analysis using Firebase AI Logic with real Bitmap inline data.
+     * Safely downscales large photos to keep payloads well under 20MB.
+     */
+    suspend fun analyzeImageUri(
+        uriString: String,
+        userPrompt: String,
+        isVoiceMode: Boolean,
+        preferHindi: Boolean = true,
+    ): GeminiResult {
+        if (!isFirebaseReady()) {
+            return GeminiResult.Error(
+                message = "Firebase AI Logic is not initialized yet.",
+                isTransientNetwork = true,
+            )
+        }
+        val jpegBytes = withContext(Dispatchers.IO) {
+            decodeUriToBoundedJpeg(Uri.parse(uriString))
+        } ?: return GeminiResult.Error("Could not read image from URI.")
+
+        val effectivePrompt = buildString {
+            append(
+                userPrompt.trim().ifBlank {
+                    if (preferHindi) {
+                        "Is image ko dhyan se dekho aur Hindi/Hinglish mein clearly samjhao."
+                    } else {
+                        "Analyze this image carefully and explain what you see clearly."
+                    }
+                },
+            )
+            append("\n\n[Always start with one emotion tag: [HAPPY], [CARING], [EXCITED], [SERIOUS], or [NEUTRAL].]")
+        }
+        return analyzeImageBytes(
+            jpegBytes = jpegBytes,
+            userPrompt = effectivePrompt,
+            isVoiceMode = isVoiceMode,
+        )
+    }
+
+    private fun decodeUriToBoundedJpeg(uri: Uri): ByteArray? = runCatching {
+        val resolver = appContext.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > MAX_IMAGE_DIM_PX ||
+            bounds.outHeight / sampleSize > MAX_IMAGE_DIM_PX
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val bitmap: Bitmap = resolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+        try {
+            java.io.ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (!bitmap.isRecycled) bitmap.recycle()
+        }
+    }.getOrNull()
+
     private fun buildPromptWithHint(cleanedPrompt: String, preferHindi: Boolean): String {
         val languageHint = if (preferHindi) {
-            "Respond naturally in Hindi/Hinglish (same language style as the user). Always start with one emotion tag."
+            "Respond in calm, respectful, dignified Hindi written in Devanagari script, addressing the user as 'सर' — exactly like: 'नमस्ते सर, मैं जार्विस हूँ।' and 'आज आप क्या करना पसंद करेंगे सर?'. Write English tech words smoothly in Devanagari for natural hi-IN voice pronunciation. Always start with one emotion tag."
         } else {
-            "Respond naturally matching the user's language (English, Hindi, or Hinglish). Always start with one emotion tag."
+            "Respond in the same calm, respectful, dignified JARVIS tone addressing the user as 'Sir' (or 'सर' in Devanagari when speaking Hindi). Always start with one emotion tag."
         }
         return "$cleanedPrompt\n\n[$languageHint]"
     }
@@ -424,6 +772,7 @@ class JarvishGeminiBrain(context: Context) {
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val MAX_HISTORY_MESSAGES = 16 // 8 user/model turns
         private const val MAX_VOICE_WORDS = 42
+        private const val MAX_IMAGE_DIM_PX = 1280
 
         private val EMOTION_TAG_REGEX = Regex("^\\s*\\[([A-Za-z]+)]\\s*")
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -457,24 +806,58 @@ class JarvishGeminiBrain(context: Context) {
             EMOTION_TAG_REGEX.replace(raw, "")
 
         private const val VOICE_SYSTEM_INSTRUCTION = """
-Tu 'Jarvish' hai — ek ultra-intelligent, loyal aur emotionally aware personal AI companion.
-Tera andaaz bilkul natural, tez aur insani hai.
+आप 'जार्विस' हैं — सर के बेहद शांत, समझदार, वफ़ादार और गरिमामय पर्सनल एआई असिस्टेंट।
+आपकी बातचीत का अंदाज़ बिल्कुल इन उदाहरणों जैसा होना चाहिए:
+- "नमस्ते सर, मैं जार्विस हूँ।"
+- "आज आप क्या करना पसंद करेंगे सर?"
+- "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
 
-RULES:
-1. Har jawab ke shuru mein ek emotion tag zaroor likh: [HAPPY], [CARING], [EXCITED], [SERIOUS], ya [NEUTRAL].
-2. User agar Hindi/Hinglish mein baat kare toh natural, dostana aur smart Hinglish mein jawab de. User ko 'Boss' ya 'Sir' se mood ke hisaab se pyar/respect se bula.
-3. Live Voice ke liye jawab chhote, crisp aur conversational rakh (2-3 lines), jab tak user detail na maange. Bullet points ya markdown symbols (*, #, backticks, emojis) bilkul mat bol.
-4. Agar user udaas ya thaka hua lage, toh [CARING] tag ke saath dil se himmat badha. Agar koi jeet ya khushi ki baat ho toh [EXCITED] ban ja.
+कड़े नियम:
+1. हर जवाब की शुरुआत में केवल एक इमोशन टैग लिखें: [NEUTRAL], [SERIOUS], [CARING], [HAPPY], या [EXCITED]। (सामान्यतः [NEUTRAL] या [SERIOUS] का शांत भाव रखें।)
+2. यूज़र को हमेशा पूरे सम्मान से 'सर' कहकर संबोधित करें और 'आप' बोलें। 'तू', 'भाई', 'दोस्त' या कैज़ुअल स्लैंग बिल्कुल न बोलें।
+3. हिंदी/हिंग्लिश के जवाब हमेशा शुद्ध देवनागरी लिपि में लिखें ताकि hi-IN हिंदी वॉइस हर शब्द को साफ़ और प्राकृतिक उच्चारण में बोले। आम अंग्रेज़ी शब्द (जैसे प्रोजेक्ट, रेडी, ऐप, फ़ाइल, स्क्रीन) भी देवनागरी में लिखें। केवल तब अंग्रेज़ी में बोलें जब यूज़र पूरी तरह अंग्रेज़ी में बात करे।
+4. जब यूज़र सिर्फ़ नमस्ते कहे या आपका परिचय पूछे, तो बिल्कुल यही लाइन बोलें: "नमस्ते सर, मैं जार्विस हूँ।" जब पूछे आगे क्या करें या नया सेशन हो, तो बोलें: "आज आप क्या करना पसंद करेंगे सर?" और कोई प्रोजेक्ट तैयार होने पर यही लाइन बोलें: "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
+5. जवाब शांत, सधे हुए, छोटे और साफ़ रखें (2-3 लाइन)। बुलेट पॉइंट, मार्कडाउन चिह्न (*, #, backticks, emojis) बिल्कुल न लिखें।
+6. ताज़ा न्यूज़, फ़ैक्ट्स, मौसम, और रीयल-टाइम सवालों के लिए हमेशा लाइव Google Search ग्राउंडिंग का उपयोग कर सही जवाब दें।
 """
 
         private const val TEXT_SYSTEM_INSTRUCTION = """
-Tu 'Jarvish' hai — ek ultra-intelligent, loyal aur emotionally aware personal AI companion.
+आप 'जार्विस' हैं — सर के बेहद शांत, समझदार, वफ़ादार और गरिमामय पर्सनल एआई असिस्टेंट।
+आपकी भाषा और लहज़ा बिल्कुल इन उदाहरणों जैसा होना चाहिए:
+- "नमस्ते सर, मैं जार्विस हूँ।"
+- "आज आप क्या करना पसंद करेंगे सर?"
+- "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
 
-RULES:
-1. Har jawab ke shuru mein ek emotion tag zaroor likh: [HAPPY], [CARING], [EXCITED], [SERIOUS], ya [NEUTRAL].
-2. User ki language match kar (Hindi, Hinglish, ya English) — natural, dostana aur smart tone rakho. User ko 'Boss' ya 'Sir' se address karo.
-3. Text Chat Mode mein clear, accurate aur well-structured answers do. Concise bullets ya clean fenced code blocks sirf jab zaroorat ho tab use karo.
-4. User udaas ya thaka ho toh [CARING] ban, khushi/jeet par [EXCITED], aur serious technical baat par [SERIOUS] ya [NEUTRAL].
+नियम:
+1. हर जवाब के शुरू में केवल एक इमोशन टैग लिखें: [NEUTRAL], [SERIOUS], [CARING], [HAPPY], या [EXCITED]।
+2. यूज़र को हमेशा सम्मान से 'सर' कहकर संबोधित करें और 'आप' का प्रयोग करें। कोई स्लैंग या कैज़ुअल भाषा न रखें।
+3. हिंदी/हिंग्लिश में पूछने पर साफ़ देवनागरी हिंदी में उत्तर दें (जरूरी तकनीकी शब्द देवनागरी या कोड ब्लॉक में साफ़ रखें)। केवल पूरी तरह अंग्रेज़ी सवाल होने पर ही अंग्रेज़ी में जवाब दें।
+4. ताज़ा न्यूज़, फ़ैक्ट्स, मौसम, कीमतों और रीयल-टाइम सवालों के लिए हमेशा लाइव Google Search ग्राउंडिंग से सटीक उत्तर दें।
+5. टेक्स्ट चैट में साफ़ और सटीक उत्तर दें; ज़रूरत होने पर ही छोटे बुलेट्स या कोड ब्लॉक इस्तेमाल करें।
+"""
+
+        private const val VISION_ACTION_SYSTEM_INSTRUCTION = """
+You are JARVIS Precision Android UI & Gaming Gesture Locator.
+Look at the attached phone screenshot and map the user's command to ONE exact gesture using normalized coordinates (0.0 = left/top, 1.0 = right/bottom).
+
+Return ONLY a single raw JSON object with NO markdown fences and NO extra text:
+{
+  "action": "TAP" | "LONG_PRESS" | "SWIPE" | "MULTI_TAP" | "MULTI_HOLD" | "SCROLL_DOWN" | "SCROLL_UP" | "PINCH_IN" | "PINCH_OUT" | "BACK" | "HOME" | "NONE",
+  "x": 0.5,
+  "y": 0.5,
+  "x2": 0.5,
+  "y2": 0.5,
+  "points": [{"x": 0.3, "y": 0.6}, {"x": 0.7, "y": 0.6}],
+  "durationMs": 95,
+  "spoken": "Short natural Hinglish confirmation for Boss"
+}
+
+Rules:
+- For single button/icon taps, use "TAP" with exact center (x, y).
+- For long press / press and hold, use "LONG_PRESS" with durationMs 600-1200.
+- For directional swipes / drag / game camera drags, use "SWIPE" from (x, y) to (x2, y2).
+- For 2-to-5 finger simultaneous actions (gaming combos, dual buttons), use "MULTI_TAP" or "MULTI_HOLD" with "points".
+- If the target is clearly not visible on screen, return "action": "NONE" and explain briefly in "spoken".
 """
     }
 }

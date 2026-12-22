@@ -12,6 +12,7 @@ import com.example.automation.JarvishAppAndBuildHelper
 import com.example.automation.JarvishAppFactoryClient
 import com.example.automation.JarvishMacro
 import com.example.automation.JarvishMacroEngine
+import com.example.automation.JarvishProjectAndDeviceHub
 import com.example.data.local.VoiceLanguage
 import com.example.data.repository.JarvishRepository
 import com.example.services.JarvishNotifier
@@ -22,6 +23,7 @@ import com.example.ui.state.AttachmentType
 import com.example.ui.state.CanvasViewMode
 import com.example.ui.state.JarvishUiState
 import com.example.ui.state.LiveVoiceState
+import com.example.ui.state.MissionProjectItem
 import com.example.ui.state.PendingAttachment
 import android.content.Context
 import com.example.ai.JarvishSmartBrain
@@ -30,6 +32,7 @@ import com.example.util.ClipboardSnippet
 import com.example.util.DevicePermissionStatus
 import com.example.util.JarvishClipboardHelper
 import com.example.util.SystemPermissionHelper
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -43,6 +46,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Dual-mode ChatViewModel:
@@ -61,6 +65,7 @@ class ChatViewModel(
     private val macroEngine: JarvishMacroEngine? = null,
     private val smartBrain: JarvishSmartBrain? = null,
     private val appFactoryClient: JarvishAppFactoryClient? = null,
+    private val projectHub: JarvishProjectAndDeviceHub? = null,
     initialIsAiReady: Boolean = false,
 ) : ViewModel() {
 
@@ -73,10 +78,10 @@ class ChatViewModel(
             } else {
                 VoiceLanguage.ENGLISH
             },
-            autoListenLoop = settingsManager.isAutoListenLoopEnabled(),
+            autoListenLoop = true,
             voicePitch = settingsManager.getVoicePitch(),
             voiceSpeed = settingsManager.getVoiceSpeed(),
-            speakInTextMode = settingsManager.isSpeakInTextModeEnabled(),
+            speakInTextMode = true,
             serverUrl = settingsManager.getServerUrl(),
             serverToken = settingsManager.getServerToken(),
             windowsPcUrl = settingsManager.getWindowsPcUrl(),
@@ -86,7 +91,8 @@ class ChatViewModel(
             learnedSkills = learningAndServer?.getAllSkills().orEmpty(),
             macros = macroEngine?.getAllMacros().orEmpty(),
             isHudDarkMode = settingsManager.isHudDarkModeEnabled(),
-            handsFreeWakeEnabled = settingsManager.isHandsFreeWakeEnabled(),
+            handsFreeWakeEnabled = true,
+            cloudServerEndpoint = resolveCloudEndpoint(appFactoryClient, settingsManager),
         ),
     )
     val uiState: StateFlow<JarvishUiState> = _uiState.asStateFlow()
@@ -98,6 +104,11 @@ class ChatViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
+        // Autonomous mode: keep core hands-free voice loop, wake monitor & auto-speak active in background
+        settingsManager.setAutoListenLoop(true)
+        settingsManager.setHandsFreeWakeEnabled(true)
+        settingsManager.setSpeakInTextMode(true)
+        refreshMissionMonitor()
         viewModelScope.launch {
             repository.conversations.collect { list ->
                 _uiState.update { state ->
@@ -126,6 +137,11 @@ class ChatViewModel(
                     lang
                 }
                 _uiState.update { it.copy(voiceLanguage = synced) }
+            }
+        }
+        viewModelScope.launch {
+            JarvishServiceBridge.activeDeviceAction.collect {
+                refreshMissionMonitor()
             }
         }
     }
@@ -234,7 +250,8 @@ class ChatViewModel(
 
             val isImageAttachment = attachment?.type == AttachmentType.PHOTO ||
                 attachment?.type == AttachmentType.CAMERA ||
-                attachment?.type == AttachmentType.OCR_TRANSLATE
+                attachment?.type == AttachmentType.OCR_TRANSLATE ||
+                attachment?.type == AttachmentType.SCREEN
             val query = if (isImageAttachment) {
                 text
             } else {
@@ -276,6 +293,7 @@ class ChatViewModel(
             }
 
             if (result.executedDeviceCommand) {
+                refreshMissionMonitor()
                 onCommandExecuted?.invoke()
             }
             // Enforce dual mode: text chat stays silent unless caller explicitly opts in
@@ -318,9 +336,14 @@ class ChatViewModel(
             activeConversationIdFlow.value = savedConvId
             _uiState.update { it.copy(activeConversationId = savedConvId) }
 
+            val sharingActive = JarvishServiceBridge.isScreenSharing.value
+            if (sharingActive) {
+                com.example.services.JarvishScreenCaptureService.captureFrameNow()
+            }
             val result = hybridBrain.process(
                 userInput = cleaned,
                 languageTag = current.voiceLanguage.localeTag,
+                attachmentType = if (sharingActive) "screen" else null,
                 isVoiceMode = true,
                 onPartialChunk = if (onPartialStreamChunk != null) {
                     { chunk ->
@@ -367,6 +390,9 @@ class ChatViewModel(
                 )
             }
 
+            if (result.executedDeviceCommand) {
+                refreshMissionMonitor()
+            }
             onReplyReady(result, assistantMsgId)
         }
     }
@@ -601,7 +627,252 @@ class ChatViewModel(
                     factoryStatusOk = res.success,
                 )
             }
+            refreshMissionMonitor()
         }
+    }
+
+    fun applyVoiceThemeCommand(darkMode: Boolean?) {
+        val next = darkMode ?: !_uiState.value.isHudDarkMode
+        setHudDarkMode(next)
+    }
+
+    fun applyVoiceTuningCommand(pitch: Float?, speed: Float?, languageTag: String?) {
+        pitch?.let { setVoicePitch(it) }
+        speed?.let { setVoiceSpeed(it) }
+        if (!languageTag.isNullOrBlank()) {
+            val lang = if (languageTag.startsWith("hi", ignoreCase = true)) {
+                VoiceLanguage.HINDI
+            } else {
+                VoiceLanguage.ENGLISH
+            }
+            setVoiceLanguage(lang)
+        }
+    }
+
+    fun refreshMissionMonitor() {
+        viewModelScope.launch {
+            val (merged, activeTitle, activeStage, activeProgress, activeFailed, endpoint, lastJobId, hasRunning) =
+                withContext(Dispatchers.IO) {
+                    val now = System.currentTimeMillis()
+                    val liveDevice = JarvishServiceBridge.activeDeviceAction.value
+                        ?.takeIf { !it.isCompleted || (now - it.updatedAt) < 10 * 60 * 1000L }
+                    val deviceItems = listOfNotNull(
+                        liveDevice?.let { act ->
+                            val isRunning = !act.isCompleted && !act.isFailed
+                            MissionProjectItem(
+                                id = "device_${act.id}",
+                                name = act.title,
+                                subtitle = act.stage,
+                                statusBadge = when {
+                                    act.isFailed -> "Failed"
+                                    act.isCompleted -> "Done"
+                                    else -> "Live"
+                                },
+                                progressPercent = act.progressPercent.coerceIn(0, 100),
+                                isRunning = isRunning,
+                                isCompleted = act.isCompleted,
+                                isFailed = act.isFailed,
+                                repoUrl = null,
+                                buildUrl = null,
+                                updatedAt = act.updatedAt,
+                            )
+                        },
+                    )
+
+                    val resolvedEndpoint = resolveCloudEndpoint(appFactoryClient, settingsManager)
+                    val agencyLiveItems = if (!resolvedEndpoint.isNullOrBlank()) {
+                        val agencyClient = com.example.brain.JarvishAgencySyncClient(
+                            serverBaseUrl = resolvedEndpoint,
+                            serverToken = settingsManager?.getServerToken().orEmpty(),
+                        )
+                        agencyClient.fetchLiveMissionProjects().map { proj ->
+                            val upper = proj.status.uppercase()
+                            val isCompleted = upper == "COMPLETED" || upper == "DONE"
+                            val isPaused = upper == "PAUSED"
+                            val isFailed = upper == "FAILED" || upper == "ERROR"
+                            val isRunning = !isCompleted && !isFailed && !isPaused
+                            val badge = when {
+                                isCompleted -> "Completed"
+                                isFailed -> "Failed"
+                                isPaused -> "Paused"
+                                else -> "ACTIVE"
+                            }
+                            MissionProjectItem(
+                                id = "agency_${proj.projectId}",
+                                name = proj.title,
+                                subtitle = "${proj.agentRole.replace('_', ' ')} · ${proj.deliverables.size} deliverables",
+                                statusBadge = badge,
+                                progressPercent = proj.progressPercent.coerceIn(0, 100),
+                                isRunning = isRunning,
+                                isCompleted = isCompleted,
+                                isFailed = isFailed,
+                                repoUrl = null,
+                                buildUrl = null,
+                                updatedAt = now,
+                                dayLabel = "Day ${proj.currentDay} / ${proj.durationDays}",
+                                deliverables = proj.deliverables,
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    val liveAgencyIds = agencyLiveItems.map { it.id.removePrefix("agency_") }.toHashSet()
+
+                    val factoryItems = appFactoryClient?.listJobs().orEmpty()
+                        .filterNot { it.jobKind == JarvishAppFactoryClient.JOB_KIND_AGENCY && it.jobId in liveAgencyIds }
+                        .map { job ->
+                            val upper = job.status.uppercase()
+                            val isCompleted = upper == "COMPLETED" || upper == "APK_READY" || upper == "DONE" || upper == "PUBLISHED"
+                            val isFailed = upper == "FAILED" || upper == "ERROR"
+                            val isRunning = !isCompleted && !isFailed && upper != "PAUSED"
+                            val isCartoon = job.jobKind == JarvishAppFactoryClient.JOB_KIND_CARTOON_2D
+                            val isAgency = job.jobKind == JarvishAppFactoryClient.JOB_KIND_AGENCY
+                            val badge = when {
+                                upper == "PUBLISHED" -> "Published"
+                                isCompleted -> "Completed"
+                                isFailed -> "Failed"
+                                upper == "PAUSED" -> "Paused"
+                                isAgency -> "ACTIVE"
+                                else -> "In Progress"
+                            }
+                            val safeRepo = job.repoUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                            val safeBuild = job.actionsUrl?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                            val displayName = if (isCartoon) "2D Cartoon · ${job.appName}" else job.appName
+                            MissionProjectItem(
+                                id = "factory_${job.jobId}",
+                                name = displayName,
+                                subtitle = job.error?.takeIf { it.isNotBlank() } ?: job.stageLabel,
+                                statusBadge = badge,
+                                progressPercent = job.progressPercent.coerceIn(0, 100),
+                                isRunning = isRunning,
+                                isCompleted = isCompleted,
+                                isFailed = isFailed,
+                                repoUrl = safeRepo,
+                                buildUrl = safeBuild,
+                                updatedAt = job.updatedAt,
+                                dayLabel = if (isAgency) job.stageLabel.substringBefore(" •").takeIf { it.startsWith("Day ") } else null,
+                            )
+                        }
+
+                    val hubItems = projectHub?.listProjects().orEmpty().map { entry ->
+                        val lowerStatus = entry.status.lowercase()
+                        val isCompleted = lowerStatus.contains("complete") || lowerStatus.contains("ready") || lowerStatus.contains("done")
+                        val isFailed = lowerStatus.contains("fail") || lowerStatus.contains("error")
+                        val isRunning = lowerStatus.contains("build") || lowerStatus.contains("run") ||
+                            lowerStatus.contains("progress") || lowerStatus.contains("sync") || lowerStatus.contains("deploy")
+                        val progress = when {
+                            isCompleted -> 100
+                            isFailed -> 20
+                            lowerStatus.contains("deploy") || lowerStatus.contains("push") -> 75
+                            lowerStatus.contains("build") -> 60
+                            isRunning -> 40
+                            else -> 0
+                        }
+                        val badge = when {
+                            isCompleted -> "Completed"
+                            isFailed -> "Failed"
+                            isRunning -> "In Progress"
+                            else -> "Ready"
+                        }
+                        val safeUrl = entry.repoOrPath.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                        val sub = buildString {
+                            append(entry.lastAction.ifBlank { entry.status })
+                            if (entry.targetDevice.isNotBlank()) {
+                                append(" · ")
+                                append(entry.targetDevice.replace('_', ' '))
+                            }
+                        }
+                        MissionProjectItem(
+                            id = "hub_${entry.id}",
+                            name = entry.name,
+                            subtitle = sub,
+                            statusBadge = badge,
+                            progressPercent = progress,
+                            isRunning = isRunning,
+                            isCompleted = isCompleted,
+                            isFailed = isFailed,
+                            repoUrl = safeUrl,
+                            buildUrl = null,
+                            updatedAt = entry.updatedAt,
+                        )
+                    }
+
+                    val mergedList = (agencyLiveItems + deviceItems + factoryItems + hubItems).sortedByDescending { it.updatedAt }
+                    val activeRunning = mergedList.firstOrNull { it.isRunning }
+                    val latest = activeRunning ?: mergedList.firstOrNull()
+
+                    val title: String?
+                    val stage: String
+                    val progress: Int
+                    val failed: Boolean
+
+                    if (activeRunning != null) {
+                        title = activeRunning.name
+                        stage = activeRunning.subtitle
+                        progress = activeRunning.progressPercent
+                        failed = false
+                    } else if (latest != null && latest.isCompleted) {
+                        title = latest.name
+                        stage = latest.subtitle.ifBlank { if (latest.statusBadge == "Published") "Published" else "Completed" }
+                        progress = 100
+                        failed = false
+                    } else if (latest != null && latest.isFailed) {
+                        title = latest.name
+                        stage = latest.subtitle.ifBlank { "Failed" }
+                        progress = latest.progressPercent
+                        failed = true
+                    } else {
+                        title = null
+                        stage = "Idle"
+                        progress = 0
+                        failed = false
+                    }
+
+                    MissionSnapshot(
+                        merged = mergedList,
+                        activeTitle = title,
+                        activeStage = stage,
+                        activeProgress = progress,
+                        activeFailed = failed,
+                        endpoint = resolveCloudEndpoint(appFactoryClient, settingsManager),
+                        lastJobId = appFactoryClient?.getLastJobId(),
+                        hasRunning = activeRunning != null,
+                    )
+                }
+
+            _uiState.update {
+                it.copy(
+                    missionActiveTitle = activeTitle,
+                    missionActiveStage = activeStage,
+                    missionActiveProgress = activeProgress,
+                    missionActiveFailed = activeFailed,
+                    missionProjects = merged,
+                    cloudServerEndpoint = endpoint,
+                    isMissionBusy = it.isCheckingFactory || it.isPollingFactory || hasRunning,
+                    factoryLastJobId = lastJobId ?: it.factoryLastJobId,
+                )
+            }
+        }
+    }
+
+    private data class MissionSnapshot(
+        val merged: List<MissionProjectItem>,
+        val activeTitle: String?,
+        val activeStage: String,
+        val activeProgress: Int,
+        val activeFailed: Boolean,
+        val endpoint: String?,
+        val lastJobId: String?,
+        val hasRunning: Boolean,
+    )
+
+    private fun resolveCloudEndpoint(
+        factoryClient: JarvishAppFactoryClient?,
+        settings: UshaSettingsManager,
+    ): String? {
+        return factoryClient?.getConfiguredBaseUrl()
+            ?: settings.getFactoryUrl().trim().takeIf { it.isNotEmpty() }
+            ?: settings.getServerUrl().trim().takeIf { it.isNotEmpty() }
     }
 
     fun toggleFactoryAutoPoll(context: Context) {
@@ -624,7 +895,8 @@ class ChatViewModel(
                 while (isActive) {
                     val res = client.checkAppBuildStatus()
                     val upperStatus = res.status?.uppercase().orEmpty()
-                    val isTerminal = upperStatus == "COMPLETED" || upperStatus == "FAILED"
+                    val isSuccessTerminal = upperStatus == "COMPLETED" || upperStatus == "PUBLISHED" || upperStatus == "APK_READY"
+                    val isTerminal = isSuccessTerminal || upperStatus == "FAILED"
                     _uiState.update {
                         it.copy(
                             factoryLastJobId = client.getLastJobId(),
@@ -633,13 +905,14 @@ class ChatViewModel(
                             isPollingFactory = !isTerminal && res.success,
                         )
                     }
+                    refreshMissionMonitor()
                     if (isTerminal) {
                         JarvishNotifier.notifyTaskComplete(
                             context = appContext,
-                            title = if (upperStatus == "COMPLETED") {
-                                "App-Factory Build Complete"
+                            title = if (isSuccessTerminal) {
+                                "JARVIS Cloud Mission Complete"
                             } else {
-                                "App-Factory Build Failed"
+                                "JARVIS Cloud Mission Failed"
                             },
                             body = res.message,
                         )
@@ -873,6 +1146,7 @@ class ChatViewModel(
         private val macroEngine: JarvishMacroEngine? = null,
         private val smartBrain: JarvishSmartBrain? = null,
         private val appFactoryClient: JarvishAppFactoryClient? = null,
+        private val projectHub: JarvishProjectAndDeviceHub? = null,
         private val initialIsAiReady: Boolean = false,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -887,6 +1161,7 @@ class ChatViewModel(
                 macroEngine,
                 smartBrain,
                 appFactoryClient,
+                projectHub,
                 initialIsAiReady,
             ) as T
         }

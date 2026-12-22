@@ -1,6 +1,20 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,43 +26,43 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.AccessibilityNew
-import androidx.compose.material.icons.outlined.BatteryChargingFull
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.DarkMode
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,97 +73,90 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.LearnedSkill
+import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.automation.JarvishMacro
-import com.example.data.local.VoiceLanguage
+import com.example.ui.state.MissionProjectItem
 import com.example.ui.theme.JarvishHudColors
 import com.example.util.DevicePermissionStatus
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+private val PIPELINE_STAGES = listOf(
+    15 to R.string.mission_stage_architect,
+    50 to R.string.mission_stage_coding,
+    70 to R.string.mission_stage_github,
+    85 to R.string.mission_stage_healing,
+    100 to R.string.mission_stage_ready,
+)
+
+/**
+ * JARVIS Live Project & Mission Monitor dashboard.
+ * Replaces manual settings controls (all voice/tone/language/theme preferences are now
+ * autonomously managed by Jarvish's AI brain via voice or chat commands).
+ */
 @Composable
 fun SettingsOverlay(
-    isHudDarkMode: Boolean,
-    voiceLanguage: VoiceLanguage,
-    autoListenLoop: Boolean,
-    handsFreeWakeEnabled: Boolean,
-    voicePitch: Float,
-    voiceSpeed: Float,
-    speakInTextMode: Boolean,
+    activeTitle: String?,
+    activeStage: String,
+    activeProgress: Int,
+    activeFailed: Boolean,
+    isMissionBusy: Boolean,
+    projects: List<MissionProjectItem>,
     permissions: DevicePermissionStatus,
-    conversationCount: Int,
-    serverUrl: String,
-    serverToken: String,
-    isTestingServer: Boolean,
+    cloudServerEndpoint: String?,
     serverStatusMessage: String?,
     serverStatusOk: Boolean,
-    learnedSkills: List<LearnedSkill>,
-    macros: List<JarvishMacro>,
-    onSelectHudDarkMode: (Boolean) -> Unit,
-    onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
-    onToggleAutoListen: (Boolean) -> Unit,
-    onToggleHandsFreeWake: (Boolean) -> Unit,
-    onPitchChange: (Float) -> Unit,
-    onSpeedChange: (Float) -> Unit,
-    onToggleSpeakInTextMode: (Boolean) -> Unit,
-    onResetVoiceTuning: () -> Unit,
-    onTestVoice: () -> Unit,
-    onServerUrlChange: (String) -> Unit,
-    onServerTokenChange: (String) -> Unit,
-    onTestServerConnection: () -> Unit,
-    windowsPcUrl: String = "",
-    isTestingPcLink: Boolean = false,
-    pcLinkStatusMessage: String? = null,
-    pcLinkStatusOk: Boolean = false,
-    onWindowsPcUrlChange: (String) -> Unit = {},
-    onTestPcLink: () -> Unit = {},
-    appFactoryUrl: String = "",
-    factoryLastJobId: String? = null,
-    factoryStatusMessage: String? = null,
-    factoryStatusOk: Boolean = false,
-    isCheckingFactory: Boolean = false,
-    isPollingFactory: Boolean = false,
-    onAppFactoryUrlChange: (String) -> Unit = {},
-    onCheckFactoryStatus: () -> Unit = {},
-    onToggleFactoryAutoPoll: () -> Unit = {},
-    onAddLearnedSkill: (String, String) -> Unit,
-    onDeleteLearnedSkill: (String) -> Unit,
-    onClearAllLearnedSkills: () -> Unit,
-    onAddStartWorkPreset: () -> Unit,
-    onAddGamingPreset: () -> Unit,
-    onRunMacro: (JarvishMacro) -> Unit,
-    onDeleteMacro: (String) -> Unit,
-    onCreateStarterCode: () -> Unit,
+    isCheckingFactory: Boolean,
+    isPollingFactory: Boolean,
+    onRefreshMission: () -> Unit,
+    onToggleAutoPoll: () -> Unit,
     onRequestMicrophone: () -> Unit,
-    onRequestCamera: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
-    onOpenBatterySettings: () -> Unit,
-    onOpenNotificationSettings: () -> Unit,
-    onClearHistory: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onClose: () -> Unit,
-    vaultUnlocked: Boolean = false,
-    vaultLabels: List<String> = emptyList(),
-    vaultStatusMessage: String? = null,
-    onUnlockVault: (() -> Unit)? = null,
-    onLockVault: (() -> Unit)? = null,
-    onSaveVaultEntry: ((String, String) -> Boolean)? = null,
-    onReadVaultEntry: ((String) -> String?)? = null,
-    onDeleteVaultEntry: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onClose)
-    var showClearDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val palette = JarvishHudColors
+    var footerExpanded by remember { mutableStateOf(false) }
+
+    val openExternalUrl: (String) -> Unit = { rawUrl ->
+        runCatching {
+            val uri = Uri.parse(rawUrl)
+            if (uri.scheme == "https" || uri.scheme == "http") {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "mission_live_pulse")
+    val pulseAlpha by pulseTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "pulse_alpha",
+    )
 
     Column(
         modifier = modifier
@@ -159,7 +166,7 @@ fun SettingsOverlay(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        // Header
+        // Minimal HUD Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -180,838 +187,905 @@ fun SettingsOverlay(
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = stringResource(R.string.settings_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = palette.textPrimary,
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .alpha(if (isMissionBusy || isPollingFactory) pulseAlpha else 0.9f)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    activeFailed -> palette.danger
+                                    isMissionBusy || isPollingFactory -> palette.accentCyan
+                                    else -> palette.success
+                                },
+                            ),
+                    )
+                    Text(
+                        text = stringResource(R.string.mission_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.mission_subtitle),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (!cloudServerEndpoint.isNullOrBlank()) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleAutoPoll()
+                    },
+                    modifier = Modifier.testTag("mission_auto_poll_button"),
+                ) {
+                    Icon(
+                        imageVector = if (isPollingFactory) {
+                            Icons.Rounded.PauseCircleOutline
+                        } else {
+                            Icons.Rounded.PlayCircleOutline
+                        },
+                        contentDescription = stringResource(R.string.mission_cd_auto_poll),
+                        tint = if (isPollingFactory) palette.accentCyan else palette.textSecondary,
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefreshMission()
+                },
+                modifier = Modifier.testTag("mission_refresh_button"),
+            ) {
+                if (isCheckingFactory) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.accentCyan,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.mission_cd_refresh),
+                        tint = palette.accentCyan,
+                    )
+                }
+            }
         }
 
-        Column(
+        // Scrollable Mission Control Content
+        Box(
             modifier = Modifier
                 .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            // Dual-Theme Futuristic Display Mode Selector
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_theme_section),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textSecondary,
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                // a) & b) Active Task Card + Live Progress Bar (0–100%)
+                ActiveMissionHeroCard(
+                    activeTitle = activeTitle,
+                    activeStage = activeStage,
+                    activeProgress = activeProgress,
+                    activeFailed = activeFailed,
+                    isBusy = isMissionBusy || isPollingFactory,
+                    pulseAlpha = pulseAlpha,
                 )
-                ThemeOptionCard(
-                    icon = Icons.Outlined.LightMode,
-                    title = stringResource(R.string.settings_theme_pearl),
-                    subtitle = stringResource(R.string.settings_theme_pearl_sub),
-                    selected = !isHudDarkMode,
-                    onClick = { onSelectHudDarkMode(false) },
-                    tag = "settings_theme_pearl_card",
-                )
-                ThemeOptionCard(
-                    icon = Icons.Outlined.DarkMode,
-                    title = stringResource(R.string.settings_theme_obsidian),
-                    subtitle = stringResource(R.string.settings_theme_obsidian_sub),
-                    selected = isHudDarkMode,
-                    onClick = { onSelectHudDarkMode(true) },
-                    tag = "settings_theme_obsidian_card",
-                )
-            }
 
-            // Voice Language (English / Hindi)
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_voice_section),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textSecondary,
-                )
-                LanguageOptionCard(
-                    title = stringResource(R.string.settings_language_english),
-                    subtitle = stringResource(R.string.settings_language_english_sub),
-                    selected = voiceLanguage == VoiceLanguage.ENGLISH,
-                    onClick = { onSelectVoiceLanguage(VoiceLanguage.ENGLISH) },
-                    tag = "settings_lang_english",
-                )
-                LanguageOptionCard(
-                    title = stringResource(R.string.settings_language_hindi),
-                    subtitle = stringResource(R.string.settings_language_hindi_sub),
-                    selected = voiceLanguage == VoiceLanguage.HINDI,
-                    onClick = { onSelectVoiceLanguage(VoiceLanguage.HINDI) },
-                    tag = "settings_lang_hindi",
-                )
-            }
-
-            // Voice Tuning & Behavior (UshaSettingsManager)
-            VoiceTuningSection(
-                autoListenLoop = autoListenLoop,
-                handsFreeWakeEnabled = handsFreeWakeEnabled,
-                voicePitch = voicePitch,
-                voiceSpeed = voiceSpeed,
-                speakInTextMode = speakInTextMode,
-                onToggleAutoListen = onToggleAutoListen,
-                onToggleHandsFreeWake = onToggleHandsFreeWake,
-                onPitchChange = onPitchChange,
-                onSpeedChange = onSpeedChange,
-                onToggleSpeakInTextMode = onToggleSpeakInTextMode,
-                onResetVoiceTuning = onResetVoiceTuning,
-                onTestVoice = onTestVoice,
-            )
-
-            // One-Tap System Permissions Checklist Card
-            val activeCoreCount = listOf(
-                permissions.microphoneGranted,
-                permissions.overlayGranted,
-                permissions.accessibilityEnabled,
-                permissions.notificationAccessEnabled,
-                permissions.batteryOptimizationIgnored,
-            ).count { it }
-
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
+                // Compact autonomous AI hint pill
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.accentSoft,
+                    border = BorderStroke(1.dp, palette.glassBorder),
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_system_permissions_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textSecondary,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (activeCoreCount == 5) palette.successSoft else palette.accentSoft,
-                    ) {
-                        Text(
-                            text = if (activeCoreCount == 5) {
-                                stringResource(R.string.settings_permissions_all_ready)
-                            } else {
-                                stringResource(R.string.settings_permissions_progress, activeCoreCount, 5)
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (activeCoreCount == 5) palette.success else palette.accentCyan,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = palette.surfaceGlass,
-                    border = BorderStroke(1.dp, palette.glassBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_system_permissions_card"),
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        ChecklistPermissionRow(
-                            icon = Icons.Outlined.Mic,
-                            title = stringResource(R.string.perm_microphone_title),
-                            subtitle = stringResource(R.string.perm_mic_checklist_desc),
-                            active = permissions.microphoneGranted,
-                            onClick = onRequestMicrophone,
-                            tag = "settings_perm_mic",
-                        )
-                        HorizontalDivider(
-                            color = palette.divider,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        ChecklistPermissionRow(
-                            icon = Icons.Outlined.Layers,
-                            title = stringResource(R.string.perm_orb_title),
-                            subtitle = stringResource(R.string.perm_orb_desc),
-                            active = permissions.overlayGranted,
-                            onClick = onOpenOverlaySettings,
-                            tag = "settings_perm_overlay",
-                        )
-                        HorizontalDivider(
-                            color = palette.divider,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        ChecklistPermissionRow(
-                            icon = Icons.Outlined.AccessibilityNew,
-                            title = stringResource(R.string.perm_screen_control_title),
-                            subtitle = stringResource(R.string.perm_screen_control_desc),
-                            active = permissions.accessibilityEnabled,
-                            onClick = onOpenAccessibilitySettings,
-                            tag = "settings_perm_accessibility",
-                        )
-                        HorizontalDivider(
-                            color = palette.divider,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        ChecklistPermissionRow(
-                            icon = Icons.Outlined.NotificationsActive,
-                            title = stringResource(R.string.perm_notif_access_title),
-                            subtitle = stringResource(R.string.perm_notif_access_desc),
-                            active = permissions.notificationAccessEnabled,
-                            onClick = onOpenNotificationSettings,
-                            tag = "settings_perm_notif_access",
-                        )
-                        HorizontalDivider(
-                            color = palette.divider,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        ChecklistPermissionRow(
-                            icon = Icons.Outlined.BatteryChargingFull,
-                            title = stringResource(R.string.perm_battery_title),
-                            subtitle = stringResource(R.string.perm_battery_desc),
-                            active = permissions.batteryOptimizationIgnored,
-                            onClick = onOpenBatterySettings,
-                            tag = "settings_perm_battery",
-                        )
-                    }
-                }
-
-                // Secondary Camera access row
-                PermissionRowCard(
-                    icon = Icons.Outlined.CameraAlt,
-                    title = stringResource(R.string.perm_camera_title),
-                    subtitle = stringResource(R.string.perm_camera_desc),
-                    granted = permissions.cameraGranted,
-                    actionLabel = stringResource(
-                        if (permissions.cameraGranted) R.string.status_active else R.string.status_enable,
-                    ),
-                    onClick = onRequestCamera,
-                    tag = "settings_perm_camera",
-                )
-            }
-
-            // Companion Server & Windows PC Link
-            RemoteServerSection(
-                serverUrl = serverUrl,
-                serverToken = serverToken,
-                isTestingServer = isTestingServer,
-                serverStatusMessage = serverStatusMessage,
-                serverStatusOk = serverStatusOk,
-                onServerUrlChange = onServerUrlChange,
-                onServerTokenChange = onServerTokenChange,
-                onTestConnection = onTestServerConnection,
-                windowsPcUrl = windowsPcUrl,
-                isTestingPcLink = isTestingPcLink,
-                pcLinkStatusMessage = pcLinkStatusMessage,
-                pcLinkStatusOk = pcLinkStatusOk,
-                onWindowsPcUrlChange = onWindowsPcUrlChange,
-                onTestPcLink = onTestPcLink,
-            )
-
-            // Autonomous App-Factory Configuration & Auto-Polling
-            AppFactorySection(
-                factoryUrl = appFactoryUrl,
-                lastJobId = factoryLastJobId,
-                statusMessage = factoryStatusMessage,
-                statusOk = factoryStatusOk,
-                isChecking = isCheckingFactory,
-                isPolling = isPollingFactory,
-                onFactoryUrlChange = onAppFactoryUrlChange,
-                onCheckStatus = onCheckFactoryStatus,
-                onToggleAutoPoll = onToggleFactoryAutoPoll,
-            )
-
-            // Self-Learning Skills (UshaLearningAndServer)
-            LearnedSkillsSection(
-                skills = learnedSkills,
-                onAddSkill = onAddLearnedSkill,
-                onDeleteSkill = onDeleteLearnedSkill,
-                onClearAllSkills = onClearAllLearnedSkills,
-            )
-
-            // Smart Workflow Macros & Build Workspace
-            AutomationSection(
-                macros = macros,
-                onAddStartWorkPreset = onAddStartWorkPreset,
-                onAddGamingPreset = onAddGamingPreset,
-                onRunMacro = onRunMacro,
-                onDeleteMacro = onDeleteMacro,
-                onCreateStarterCode = onCreateStarterCode,
-            )
-
-            // Biometric-Gated Encrypted Security Vault
-            if (onUnlockVault != null) {
-                SecurityVaultSection(
-                    unlocked = vaultUnlocked,
-                    labels = vaultLabels,
-                    statusMessage = vaultStatusMessage,
-                    onUnlock = onUnlockVault,
-                    onLock = { onLockVault?.invoke() },
-                    onSaveEntry = { label, value -> onSaveVaultEntry?.invoke(label, value) ?: false },
-                    onReadEntry = { label -> onReadVaultEntry?.invoke(label) },
-                    onDeleteEntry = { label -> onDeleteVaultEntry?.invoke(label) },
-                )
-            }
-
-            // Local Storage
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = stringResource(R.string.settings_storage_section),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = palette.textSecondary,
-                )
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = palette.surfaceGlass,
-                    border = BorderStroke(1.dp, palette.glassBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(enabled = conversationCount > 0) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showClearDialog = true
-                        }
-                        .testTag("settings_clear_history_button"),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(palette.dangerSoft),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                tint = palette.danger,
-                                modifier = Modifier.size(20.dp),
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.accentCyan,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.mission_autonomous_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            lineHeight = 18.sp,
+                        )
+                    }
+                }
+
+                // c) Completed & Running Projects List
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.mission_projects_header),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.textSecondary,
+                        )
+                        if (projects.isNotEmpty()) {
+                            Text(
+                                text = stringResource(R.string.mission_projects_count, projects.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentCyan,
                             )
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.settings_clear_history),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (conversationCount > 0) palette.danger else palette.textSecondary,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.settings_clear_history_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.textSecondary,
+                    }
+
+                    if (projects.isEmpty()) {
+                        EmptyProjectsCard()
+                    } else {
+                        projects.forEach { item ->
+                            MissionProjectCard(
+                                item = item,
+                                onOpenUrl = openExternalUrl,
                             )
                         }
                     }
                 }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
 
-    if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            containerColor = palette.surfaceElevated,
-            titleContentColor = palette.textPrimary,
-            textContentColor = palette.textSecondary,
-            title = { Text(stringResource(R.string.settings_clear_confirm_title)) },
-            text = { Text(stringResource(R.string.settings_clear_confirm_body)) },
-            dismissButton = {
-                TextButton(onClick = { showClearDialog = false }) {
-                    Text(stringResource(R.string.settings_cancel), color = palette.textSecondary)
-                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+
+        // Minimal Collapsible "System & Server Status" Footer (collapsed by default)
+        HorizontalDivider(color = palette.divider)
+        SystemStatusFooter(
+            expanded = footerExpanded,
+            permissions = permissions,
+            cloudServerEndpoint = cloudServerEndpoint,
+            serverStatusMessage = serverStatusMessage,
+            serverStatusOk = serverStatusOk,
+            isChecking = isCheckingFactory,
+            onToggleExpand = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                footerExpanded = !footerExpanded
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showClearDialog = false
-                        onClearHistory()
-                    },
-                ) {
-                    Text(stringResource(R.string.settings_clear_action), color = palette.danger)
-                }
-            },
+            onRequestMicrophone = onRequestMicrophone,
+            onOpenOverlaySettings = onOpenOverlaySettings,
+            onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+            onSyncServer = onRefreshMission,
         )
     }
 }
 
 @Composable
-private fun ThemeOptionCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tag: String,
+private fun ActiveMissionHeroCard(
+    activeTitle: String?,
+    activeStage: String,
+    activeProgress: Int,
+    activeFailed: Boolean,
+    isBusy: Boolean,
+    pulseAlpha: Float,
 ) {
-    val haptic = LocalHapticFeedback.current
     val palette = JarvishHudColors
+    val clampedProgress = activeProgress.coerceIn(0, 100)
+    val animatedProgress by animateFloatAsState(
+        targetValue = clampedProgress / 100f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "mission_progress_bar",
+    )
+
+    val accentColor = when {
+        activeFailed -> palette.danger
+        clampedProgress >= 100 -> palette.success
+        else -> palette.accentCyan
+    }
+
+    val badgeText = when {
+        activeFailed -> stringResource(R.string.mission_status_failed)
+        clampedProgress >= 100 -> stringResource(R.string.mission_status_completed)
+        activeTitle != null && isBusy -> stringResource(R.string.mission_status_running)
+        else -> stringResource(R.string.telemetry_online)
+    }
+
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) palette.accentSoft else palette.surfaceGlass,
-        border = BorderStroke(1.dp, if (selected) palette.glassBorderStrong else palette.glassBorder),
+        shape = RoundedCornerShape(24.dp),
+        color = palette.surfaceGlass,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (activeTitle != null) accentColor.copy(alpha = 0.55f) else palette.glassBorderStrong,
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .testTag(tag),
+            .testTag("mission_active_card"),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            accentColor.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) palette.accentCyan.copy(alpha = 0.16f) else palette.background),
-                contentAlignment = Alignment.Center,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) palette.accentCyan else palette.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RocketLaunch,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.mission_active_header),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor,
+                        letterSpacing = 1.sp,
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentColor.copy(alpha = 0.16f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .alpha(if (isBusy) pulseAlpha else 1f)
+                                .clip(CircleShape)
+                                .background(accentColor),
+                        )
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = accentColor,
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    text = activeTitle ?: stringResource(R.string.mission_idle_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = subtitle,
+                    text = if (activeTitle == null) {
+                        stringResource(R.string.mission_idle_stage)
+                    } else {
+                        activeStage
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Icon(
-                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                contentDescription = null,
-                tint = if (selected) palette.accentCyan else palette.textSecondary,
-                modifier = Modifier.size(22.dp),
-            )
+
+            // Live Progress Bar (0–100%)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (activeTitle == null) "Standby" else activeStage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = stringResource(R.string.mission_progress_pct, clampedProgress),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                        modifier = Modifier.testTag("mission_progress_text"),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.background.copy(alpha = 0.75f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animatedProgress.coerceIn(0f, 1f))
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        accentColor.copy(alpha = 0.75f),
+                                        accentColor,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+            }
+
+            // Stage Pipeline Strip: Architecting -> Coding -> GitHub -> Self-Healing -> APK Ready
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                PIPELINE_STAGES.forEachIndexed { idx, (threshold, labelRes) ->
+                    val reached = clampedProgress >= threshold && !activeFailed
+                    val current = activeTitle != null && !activeFailed &&
+                        clampedProgress < threshold &&
+                        (idx == 0 || clampedProgress >= PIPELINE_STAGES[idx - 1].first)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    when {
+                                        reached -> accentColor
+                                        current -> accentColor.copy(alpha = 0.45f)
+                                        else -> palette.divider
+                                    },
+                                ),
+                        )
+                        Text(
+                            text = stringResource(labelRes),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                            color = when {
+                                reached -> palette.textPrimary
+                                current -> accentColor
+                                else -> palette.textSecondary.copy(alpha = 0.75f)
+                            },
+                            fontWeight = if (reached || current) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun LanguageOptionCard(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tag: String,
-) {
-    val haptic = LocalHapticFeedback.current
+private fun EmptyProjectsCard() {
     val palette = JarvishHudColors
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = if (selected) palette.accentSoft else palette.surfaceGlass,
-        border = BorderStroke(1.dp, if (selected) palette.glassBorderStrong else palette.glassBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .testTag(tag),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                )
-            }
-            Icon(
-                imageVector = if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                contentDescription = null,
-                tint = if (selected) palette.accentCyan else palette.textSecondary,
-                modifier = Modifier.size(22.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ChecklistPermissionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    active: Boolean,
-    onClick: () -> Unit,
-    tag: String,
-) {
-    val haptic = LocalHapticFeedback.current
-    val palette = JarvishHudColors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(if (active) palette.successSoft else palette.background),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = if (active) Icons.Rounded.CheckCircle else icon,
-                contentDescription = null,
-                tint = if (active) palette.success else palette.textSecondary,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.textPrimary,
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textSecondary,
-            )
-        }
-        Spacer(modifier = Modifier.width(8.dp))
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = if (active) palette.successSoft else palette.accentCyan,
-        ) {
-            Text(
-                text = stringResource(if (active) R.string.status_active else R.string.status_enable),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (active) palette.success else palette.background,
-                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PermissionRowCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    granted: Boolean,
-    actionLabel: String,
-    onClick: () -> Unit,
-    tag: String,
-) {
-    val haptic = LocalHapticFeedback.current
-    val palette = JarvishHudColors
-    Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = palette.surfaceGlass,
         border = BorderStroke(1.dp, palette.glassBorder),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .testTag(tag),
+            .testTag("mission_empty_projects_card"),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(if (granted) palette.successSoft else palette.background),
+                    .background(palette.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = icon,
+                    imageVector = Icons.Outlined.Code,
                     contentDescription = null,
-                    tint = if (granted) palette.success else palette.textSecondary,
-                    modifier = Modifier.size(20.dp),
+                    tint = palette.accentCyan,
+                    modifier = Modifier.size(22.dp),
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                )
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (granted) palette.successSoft else palette.background,
+            Text(
+                text = stringResource(R.string.mission_projects_empty_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = palette.textPrimary,
+            )
+            Text(
+                text = stringResource(R.string.mission_projects_empty_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.textSecondary,
+                lineHeight = 18.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MissionProjectCard(
+    item: MissionProjectItem,
+    onOpenUrl: (String) -> Unit,
+) {
+    val palette = JarvishHudColors
+    val badgeColor = when {
+        item.isCompleted -> palette.success
+        item.isFailed -> palette.danger
+        item.isRunning -> palette.accentCyan
+        else -> palette.textSecondary
+    }
+    val badgeIcon = when {
+        item.isCompleted -> Icons.Rounded.CheckCircle
+        item.isFailed -> Icons.Rounded.ErrorOutline
+        else -> Icons.Rounded.Schedule
+    }
+    val timeLabel = remember(item.updatedAt) {
+        if (item.updatedAt > 0L) {
+            SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(Date(item.updatedAt))
+        } else {
+            ""
+        }
+    }
+
+    var deliverablesExpanded by remember(item.id) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surfaceGlass,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (item.isRunning) palette.accentCyan.copy(alpha = 0.45f) else palette.glassBorder,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mission_project_${item.id}"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (granted) palette.success else palette.accentCyan,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(badgeColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = badgeIcon,
+                        contentDescription = null,
+                        tint = badgeColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = listOfNotNull(item.dayLabel, item.subtitle.ifBlank { null }, timeLabel.ifBlank { null })
+                            .joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = badgeColor.copy(alpha = 0.14f),
+                ) {
+                    Text(
+                        text = item.statusBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            if (item.dayLabel != null || item.progressPercent in 1..99 || item.isRunning) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (item.dayLabel != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = item.dayLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                            Text(
+                                text = "${item.progressPercent.coerceIn(0, 100)}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = badgeColor,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.background.copy(alpha = 0.7f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((item.progressPercent / 100f).coerceIn(0f, 1f))
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(badgeColor),
+                        )
+                    }
+                }
+            }
+
+            if (item.deliverables.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.background.copy(alpha = 0.45f))
+                        .clickable { deliverablesExpanded = !deliverablesExpanded }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("mission_deliverables_toggle_${item.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Daily Deliverables (${item.deliverables.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.accentCyan,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Icon(
+                        imageVector = if (deliverablesExpanded) {
+                            Icons.Rounded.ExpandLess
+                        } else {
+                            Icons.Rounded.ExpandMore
+                        },
+                        contentDescription = if (deliverablesExpanded) "Collapse deliverables" else "Expand deliverables",
+                        tint = palette.accentCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = deliverablesExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item.deliverables.sortedByDescending { it.day }.forEach { deliv ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.background.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, palette.glassBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = "Day ${deliv.day} — ${deliv.summary.ifBlank { "Deliverable Ready" }}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textPrimary,
+                                    )
+                                    if (deliv.deliverableContent.isNotBlank()) {
+                                        Text(
+                                            text = deliv.deliverableContent.take(600),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = palette.textSecondary,
+                                            lineHeight = 18.sp,
+                                        )
+                                    }
+                                    if (deliv.nextDayPlan.isNotBlank()) {
+                                        Text(
+                                            text = "Next: ${deliv.nextDayPlan}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.accentCyan,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!item.repoUrl.isNullOrBlank() || !item.buildUrl.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!item.repoUrl.isNullOrBlank()) {
+                        QuickLinkChip(
+                            label = stringResource(R.string.mission_link_repo),
+                            onClick = { onOpenUrl(item.repoUrl) },
+                            tag = "mission_repo_link_${item.id}",
+                        )
+                    }
+                    if (!item.buildUrl.isNullOrBlank()) {
+                        QuickLinkChip(
+                            label = stringResource(R.string.mission_link_build),
+                            onClick = { onOpenUrl(item.buildUrl) },
+                            tag = "mission_build_link_${item.id}",
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SecurityVaultSection(
-    unlocked: Boolean,
-    labels: List<String>,
-    statusMessage: String?,
-    onUnlock: () -> Unit,
-    onLock: () -> Unit,
-    onSaveEntry: (String, String) -> Boolean,
-    onReadEntry: (String) -> String?,
-    onDeleteEntry: (String) -> Unit,
+private fun QuickLinkChip(
+    label: String,
+    onClick: () -> Unit,
+    tag: String,
 ) {
     val palette = JarvishHudColors
-    val haptic = LocalHapticFeedback.current
-    var newLabel by remember { mutableStateOf("") }
-    var newSecret by remember { mutableStateOf("") }
-    var revealedValues by remember(unlocked, labels) { mutableStateOf<Map<String, String>>(emptyMap()) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = stringResource(R.string.settings_vault_section),
-            style = MaterialTheme.typography.labelLarge,
-            color = palette.textSecondary,
-        )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = palette.surfaceGlass,
-            border = BorderStroke(1.dp, if (unlocked) palette.glassBorderStrong else palette.glassBorder),
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.accentSoft,
+        border = BorderStroke(1.dp, palette.glassBorder),
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .testTag("settings_security_vault_card"),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Column(
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.accentCyan,
+                fontWeight = FontWeight.Medium,
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = null,
+                tint = palette.accentCyan,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemStatusFooter(
+    expanded: Boolean,
+    permissions: DevicePermissionStatus,
+    cloudServerEndpoint: String?,
+    serverStatusMessage: String?,
+    serverStatusOk: Boolean,
+    isChecking: Boolean,
+    onToggleExpand: () -> Unit,
+    onRequestMicrophone: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onSyncServer: () -> Unit,
+) {
+    val palette = JarvishHudColors
+    val readyCount = listOf(
+        permissions.microphoneGranted,
+        permissions.overlayGranted,
+        permissions.accessibilityEnabled,
+    ).count { it }
+
+    Surface(
+        color = palette.surfaceGlass,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .heightIn(min = 48.dp)
+                    .clickable(onClick = onToggleExpand)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .testTag("mission_footer_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (unlocked) palette.successSoft else palette.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (unlocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
-                            contentDescription = null,
-                            tint = if (unlocked) palette.success else palette.accentCyan,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(
-                                if (unlocked) R.string.settings_vault_unlocked else R.string.settings_vault_locked,
-                                labels.size,
-                            ),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.textPrimary,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.settings_vault_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
-                        )
-                    }
-                }
-
-                if (!statusMessage.isNullOrBlank()) {
+                    Icon(
+                        imageVector = Icons.Outlined.Dns,
+                        contentDescription = null,
+                        tint = if (readyCount == 3) palette.success else palette.accentCyan,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.accentCyan,
+                        text = stringResource(R.string.mission_footer_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "$readyCount/3",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (readyCount == 3) palette.success else palette.textSecondary,
                     )
                 }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = null,
+                    tint = palette.textSecondary,
+                )
+            }
 
-                if (!unlocked) {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onUnlock()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentCyan,
-                            contentColor = palette.background,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_vault_unlock_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.LockOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.settings_vault_unlock_btn))
-                    }
-                } else {
-                    OutlinedTextField(
-                        value = newLabel,
-                        onValueChange = { newLabel = it },
-                        label = { Text(stringResource(R.string.settings_vault_label_hint)) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_vault_label_input"),
-                    )
-                    OutlinedTextField(
-                        value = newSecret,
-                        onValueChange = { newSecret = it },
-                        label = { Text(stringResource(R.string.settings_vault_value_hint)) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_vault_value_input"),
-                    )
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    // Essential permission pills ONLY: Mic, Overlay, Accessibility
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = {
-                                if (onSaveEntry(newLabel, newSecret)) {
-                                    newLabel = ""
-                                    newSecret = ""
-                                }
-                            },
-                            enabled = newLabel.isNotBlank() && newSecret.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accentCyan,
-                                contentColor = palette.background,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_vault_save_button"),
-                        ) {
-                            Text(stringResource(R.string.settings_vault_save_btn))
-                        }
-                        TextButton(
-                            onClick = {
-                                revealedValues = emptyMap()
-                                onLock()
-                            },
-                            modifier = Modifier.testTag("settings_vault_lock_button"),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_vault_lock_btn),
-                                color = palette.textSecondary,
-                            )
-                        }
+                        FooterPermBadge(
+                            icon = Icons.Outlined.Mic,
+                            label = stringResource(R.string.mission_footer_perm_mic),
+                            granted = permissions.microphoneGranted,
+                            onClick = onRequestMicrophone,
+                            tag = "mission_perm_mic",
+                            modifier = Modifier.weight(1f),
+                        )
+                        FooterPermBadge(
+                            icon = Icons.Outlined.Layers,
+                            label = stringResource(R.string.mission_footer_perm_overlay),
+                            granted = permissions.overlayGranted,
+                            onClick = onOpenOverlaySettings,
+                            tag = "mission_perm_overlay",
+                            modifier = Modifier.weight(1f),
+                        )
+                        FooterPermBadge(
+                            icon = Icons.Outlined.AccessibilityNew,
+                            label = stringResource(R.string.mission_footer_perm_accessibility),
+                            granted = permissions.accessibilityEnabled,
+                            onClick = onOpenAccessibilitySettings,
+                            tag = "mission_perm_accessibility",
+                            modifier = Modifier.weight(1f),
+                        )
                     }
 
-                    HorizontalDivider(color = palette.divider)
-
-                    if (labels.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.settings_vault_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
-                        )
-                    } else {
-                        labels.forEach { label ->
-                            val revealed = revealedValues[label]
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                    // Cloud Server URL read-only status row
+                    val hasEndpoint = !cloudServerEndpoint.isNullOrBlank()
+                    val serverOk = hasEndpoint && serverStatusOk
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.background.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, palette.glassBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (serverOk) Icons.Outlined.CloudDone else Icons.Outlined.CloudOff,
+                                contentDescription = null,
+                                tint = when {
+                                    serverOk -> palette.success
+                                    hasEndpoint -> palette.accentCyan
+                                    else -> palette.textSecondary
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.mission_footer_server_label) + " · " + when {
+                                        !hasEndpoint -> stringResource(R.string.mission_footer_server_unset)
+                                        serverOk -> stringResource(R.string.mission_footer_server_online)
+                                        else -> stringResource(R.string.mission_footer_server_standby)
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textPrimary,
+                                )
+                                val detail = serverStatusMessage?.takeIf { it.isNotBlank() }
+                                    ?: cloudServerEndpoint
+                                if (!detail.isNullOrBlank()) {
                                     Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = palette.textPrimary,
-                                    )
-                                    Text(
-                                        text = revealed ?: "••••••••",
+                                        text = detail,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(
-                                    onClick = {
-                                        revealedValues = if (revealed != null) {
-                                            revealedValues - label
-                                        } else {
-                                            val value = onReadEntry(label)
-                                            if (value != null) revealedValues + (label to value) else revealedValues
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("settings_vault_reveal_$label"),
+                            }
+                            if (hasEndpoint) {
+                                TextButton(
+                                    onClick = onSyncServer,
+                                    enabled = !isChecking,
+                                    modifier = Modifier.testTag("mission_footer_sync_button"),
                                 ) {
-                                    Icon(
-                                        imageVector = if (revealed != null) {
-                                            Icons.Outlined.VisibilityOff
-                                        } else {
-                                            Icons.Outlined.Visibility
-                                        },
-                                        contentDescription = stringResource(R.string.settings_vault_reveal_cd),
-                                        tint = palette.accentCyan,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                IconButton(
-                                    onClick = {
-                                        revealedValues = revealedValues - label
-                                        onDeleteEntry(label)
-                                    },
-                                    modifier = Modifier.testTag("settings_vault_delete_$label"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = stringResource(R.string.settings_vault_delete_cd),
-                                        tint = palette.danger,
-                                        modifier = Modifier.size(20.dp),
+                                    Text(
+                                        text = stringResource(R.string.mission_footer_check_btn),
+                                        color = palette.accentCyan,
                                     )
                                 }
                             }
@@ -1024,149 +1098,50 @@ private fun SecurityVaultSection(
 }
 
 @Composable
-private fun AppFactorySection(
-    factoryUrl: String,
-    lastJobId: String?,
-    statusMessage: String?,
-    statusOk: Boolean,
-    isChecking: Boolean,
-    isPolling: Boolean,
-    onFactoryUrlChange: (String) -> Unit,
-    onCheckStatus: () -> Unit,
-    onToggleAutoPoll: () -> Unit,
+private fun FooterPermBadge(
+    icon: ImageVector,
+    label: String,
+    granted: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier,
 ) {
     val palette = JarvishHudColors
-    val haptic = LocalHapticFeedback.current
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = stringResource(R.string.settings_factory_section),
-            style = MaterialTheme.typography.labelLarge,
-            color = palette.textSecondary,
-        )
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = palette.surfaceGlass,
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isPolling) palette.accentCyan else palette.glassBorder,
-            ),
+    val tint = if (granted) palette.success else palette.textSecondary
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (granted) palette.successSoft else palette.background.copy(alpha = 0.65f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (granted) palette.success.copy(alpha = 0.35f) else palette.glassBorder,
+        ),
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(tag),
+    ) {
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("settings_app_factory_card"),
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(if (isPolling) palette.successSoft else palette.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Build,
-                            contentDescription = null,
-                            tint = if (isPolling) palette.success else palette.accentCyan,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = stringResource(R.string.settings_factory_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                OutlinedTextField(
-                    value = factoryUrl,
-                    onValueChange = onFactoryUrlChange,
-                    label = { Text(stringResource(R.string.settings_factory_url_label)) },
-                    placeholder = { Text(stringResource(R.string.settings_factory_url_hint)) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_factory_url_input"),
-                )
-
-                if (!lastJobId.isNullOrBlank()) {
-                    Text(
-                        text = stringResource(R.string.settings_factory_last_job, lastJobId.take(12)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCheckStatus()
-                        },
-                        enabled = !isChecking,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.accentCyan,
-                            contentColor = palette.background,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_factory_check_button"),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (isChecking) R.string.settings_factory_checking
-                                else R.string.settings_factory_check_btn,
-                            ),
-                            maxLines = 1,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleAutoPoll()
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isPolling) palette.danger else palette.glassBorderStrong,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("settings_factory_poll_button"),
-                    ) {
-                        Text(
-                            text = stringResource(
-                                if (isPolling) R.string.settings_factory_stop_poll_btn
-                                else R.string.settings_factory_auto_poll_btn,
-                            ),
-                            color = if (isPolling) palette.danger else palette.textPrimary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-
-                if (!statusMessage.isNullOrBlank()) {
-                    Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (statusOk) palette.success else palette.danger,
-                    )
-                }
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (granted) palette.textPrimary else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
-
-

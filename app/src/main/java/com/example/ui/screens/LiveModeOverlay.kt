@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -10,6 +12,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -147,13 +154,18 @@ fun LiveModeOverlay(
     }
 
     val normalizedEmotion = currentEmotion.trim().uppercase()
-    val moodColor = when (normalizedEmotion) {
+    val targetMoodColor = when (normalizedEmotion) {
         "EXCITED" -> Color(0xFFF59E0B)
         "HAPPY" -> Color(0xFF10B981)
         "CARING" -> Color(0xFFEC4899)
         "SERIOUS" -> Color(0xFF6366F1)
         else -> palette.accentCyan
     }
+    val moodColor by animateColorAsState(
+        targetValue = targetMoodColor,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "live_mood_color",
+    )
     val moodLabel = when (normalizedEmotion) {
         "EXCITED" -> stringResource(R.string.mood_excited)
         "HAPPY" -> stringResource(R.string.mood_happy)
@@ -171,9 +183,9 @@ fun LiveModeOverlay(
                     colorStops = arrayOf(
                         0.0f to Color.Transparent,
                         0.48f to Color.Transparent,
-                        0.78f to palette.accentCyan.copy(alpha = if (palette.isDark) 0.10f else 0.08f),
-                        0.92f to palette.accentBlue.copy(alpha = if (palette.isDark) 0.18f else 0.15f),
-                        1.0f to palette.accentCyan.copy(alpha = if (palette.isDark) 0.28f else 0.22f),
+                        0.78f to moodColor.copy(alpha = if (palette.isDark) 0.11f else 0.08f),
+                        0.92f to palette.accentBlue.copy(alpha = if (palette.isDark) 0.17f else 0.14f),
+                        1.0f to moodColor.copy(alpha = if (palette.isDark) 0.26f else 0.20f),
                     ),
                 )
                 onDrawBehind { drawRect(brush = bottomGlowBrush) }
@@ -312,24 +324,36 @@ fun LiveModeOverlay(
             )
 
             // Active status pills
-            if (screenShareActive || muted || moodLabel != null) {
+            AnimatedVisibility(
+                visible = screenShareActive || muted || moodLabel != null,
+                enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(160)) + shrinkVertically(tween(160)),
+            ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
-                    if (moodLabel != null) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = moodColor.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, moodColor.copy(alpha = 0.45f)),
-                        ) {
-                            Text(
-                                text = moodLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = moodColor,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
+                    AnimatedContent(
+                        targetState = moodLabel,
+                        transitionSpec = {
+                            fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
+                        },
+                        label = "mood_badge_transition",
+                    ) { activeMood ->
+                        if (activeMood != null) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = moodColor.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, moodColor.copy(alpha = 0.45f)),
+                            ) {
+                                Text(
+                                    text = activeMood,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = moodColor,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                     }
                     if (screenShareActive) {
@@ -452,36 +476,50 @@ fun LiveModeOverlay(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    Text(
-                        text = centerHeadline,
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontSize = 26.sp,
-                            fontWeight = FontWeight.Medium,
-                            letterSpacing = if (palette.isDark) 0.8.sp else (-0.4).sp,
-                        ),
-                        color = palette.textPrimary,
-                        textAlign = TextAlign.Center,
-                    )
+                    AnimatedContent(
+                        targetState = centerHeadline,
+                        transitionSpec = {
+                            fadeIn(tween(180)).togetherWith(fadeOut(tween(120)))
+                        },
+                        label = "live_headline_transition",
+                    ) { headline ->
+                        Text(
+                            text = headline,
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = if (palette.isDark) 0.8.sp else (-0.4).sp,
+                            ),
+                            color = palette.textPrimary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
 
-                    if (captionsEnabled && transcript.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.surfaceGlass,
-                            border = BorderStroke(1.dp, palette.glassBorder),
-                            modifier = Modifier
-                                .widthIn(max = 340.dp)
-                                .padding(horizontal = 12.dp),
-                        ) {
-                            Text(
-                                text = transcript,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary,
-                                textAlign = TextAlign.Center,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
+                    AnimatedVisibility(
+                        visible = captionsEnabled && transcript.isNotBlank(),
+                        enter = fadeIn(tween(200)) + expandVertically(tween(200)),
+                        exit = fadeOut(tween(150)) + shrinkVertically(tween(150)),
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = palette.surfaceGlass,
+                                border = BorderStroke(1.dp, palette.glassBorder),
+                                modifier = Modifier
+                                    .widthIn(max = 340.dp)
+                                    .padding(horizontal = 12.dp),
+                            ) {
+                                Text(
+                                    text = transcript,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textSecondary,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                            }
                         }
                     }
                 }

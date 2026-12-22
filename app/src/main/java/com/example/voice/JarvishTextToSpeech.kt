@@ -56,6 +56,7 @@ class JarvishTextToSpeech(
         val queueAdd: Boolean,
     )
     private val pendingQueue = ArrayDeque<PendingUtterance>()
+    private val cachedVoicesByLang = mutableMapOf<String, Voice>()
     private var voiceCallMode = false
 
     init {
@@ -82,7 +83,7 @@ class JarvishTextToSpeech(
     }
 
     private fun configureVoiceTone() {
-        selectPreferredMaleVoice(Locale.forLanguageTag("en-IN"))
+        selectPreferredMaleVoice(Locale.forLanguageTag("hi-IN"))
         tts?.setPitch(voicePitch)
         tts?.setSpeechRate(voiceSpeed)
         tts?.setAudioAttributes(buildSpeechAudioAttributes())
@@ -118,35 +119,44 @@ class JarvishTextToSpeech(
      */
     private fun selectPreferredMaleVoice(targetLocale: Locale) {
         val engine = tts ?: return
+        val cacheKey = "${targetLocale.language.lowercase(Locale.ROOT)}_${targetLocale.country.lowercase(Locale.ROOT)}"
+        cachedVoicesByLang[cacheKey]?.let { cached ->
+            runCatching { engine.voice = cached }
+            return
+        }
         val availableVoices = runCatching { engine.voices }.getOrNull().orEmpty()
         if (availableVoices.isEmpty()) return
 
         val targetLang = targetLocale.language.lowercase(Locale.ROOT)
         val candidates = availableVoices.filter { voice ->
             val name = voice.name.orEmpty().lowercase(Locale.ROOT)
-            val isExplicitlyFemale = name.contains("female") || name.contains("-f-")
+            val isExplicitlyFemale = name.contains("female") ||
+                name.contains("-f-") ||
+                name.contains("-hia-") ||
+                name.contains("-hif-") ||
+                name.contains("-hic-") ||
+                name.contains("-cfn-")
             !isExplicitlyFemale && isMaleVoiceName(name)
         }
 
-        val chosen: Voice? =
-            // 1. Exact locale + male hint (e.g. hi-IN / en-IN male)
-            candidates.firstOrNull { voice ->
-                voice.locale?.language?.equals(targetLang, ignoreCase = true) == true &&
-                    voice.locale?.country?.equals(targetLocale.country, ignoreCase = true) == true
-            }
-                // 2. Same language + male hint
-                ?: candidates.firstOrNull { voice ->
-                    voice.locale?.language?.equals(targetLang, ignoreCase = true) == true
-                }
-                // 3. Any Indian/English male voice
-                ?: candidates.firstOrNull { voice ->
-                    val lang = voice.locale?.language.orEmpty().lowercase(Locale.ROOT)
-                    lang == "en" || lang == "hi"
-                }
-                // 4. Any male voice available
-                ?: candidates.firstOrNull()
+        // Rank neural/deep Hindi male voices (hid/hie) and higher quality voices first
+        fun voiceScore(voice: Voice): Int {
+            val name = voice.name.orEmpty().lowercase(Locale.ROOT)
+            var score = 0
+            if (voice.locale?.language?.equals(targetLang, ignoreCase = true) == true) score += 100
+            if (voice.locale?.country?.equals(targetLocale.country, ignoreCase = true) == true) score += 40
+            if (name.contains("-hid-")) score += 35
+            if (name.contains("-hie-")) score += 28
+            if (name.contains("male") || name.contains("-m-")) score += 20
+            if (name.contains("network")) score += 8
+            if (voice.quality >= Voice.QUALITY_HIGH) score += 10
+            return score
+        }
+
+        val chosen: Voice? = candidates.maxByOrNull { voiceScore(it) }
 
         chosen?.let { voice ->
+            cachedVoicesByLang[cacheKey] = voice
             runCatching { engine.voice = voice }
                 .onFailure { err -> Log.w(TAG, "Unable to apply male voice=${voice.name}", err) }
         }
@@ -155,8 +165,11 @@ class JarvishTextToSpeech(
     private fun isMaleVoiceName(lowerName: String): Boolean {
         return lowerName.contains("male") ||
             lowerName.contains("-m-") ||
+            lowerName.contains("-hid-") ||
+            lowerName.contains("-hie-") ||
             lowerName.contains("end") ||
-            lowerName.contains("hie")
+            lowerName.contains("hie") ||
+            lowerName.contains("hid")
     }
 
     private fun attachUtteranceListener() {
@@ -261,14 +274,17 @@ class JarvishTextToSpeech(
         onComplete: (() -> Unit)? = null,
     ) {
         if (isReleased) return
-        if (clip == JarvishSoundClip.WELCOME && hasPlayedWelcome && !utteranceId.startsWith("clip_welcome_internal_")) {
+        val allowReplay = utteranceId.contains("_exact_") ||
+            utteranceId.startsWith("clip_welcome_internal_") ||
+            utteranceId.startsWith("clip_ready_task_")
+        if (clip == JarvishSoundClip.WELCOME && hasPlayedWelcome && !allowReplay) {
             mainHandler.post {
                 onComplete?.invoke()
                 listener?.onSpeechDone(utteranceId)
             }
             return
         }
-        if (clip == JarvishSoundClip.READY && hasPlayedReady && !utteranceId.startsWith("clip_ready_task_")) {
+        if (clip == JarvishSoundClip.READY && hasPlayedReady && !allowReplay) {
             mainHandler.post {
                 onComplete?.invoke()
                 listener?.onSpeechDone(utteranceId)
@@ -388,6 +404,13 @@ class JarvishTextToSpeech(
         if (cleaned.isEmpty()) return
 
         if (!queueAdd) {
+            matchExactSoundClip(cleaned)?.let { exactClip ->
+                playClip(
+                    clip = exactClip,
+                    utteranceId = "clip_${exactClip.name.lowercase(Locale.ROOT)}_exact_${UUID.randomUUID()}",
+                )
+                return
+            }
             stop()
         }
 
@@ -405,16 +428,42 @@ class JarvishTextToSpeech(
         speakInternal(cleaned, preferredLocaleTag, utteranceId, emotion, queueAdd)
     }
 
+    /**
+     * Routes replies that match the bundled reference JARVIS MP3 recordings straight to
+     * MediaPlayer so those signature lines play 100% verbatim in the exact uploaded voice.
+     */
+    private fun matchExactSoundClip(cleanedText: String): JarvishSoundClip? {
+        val normalized = cleanedText.lowercase(Locale.ROOT)
+            .replace(PUNCT_STRIP_REGEX, " ")
+            .replace(WHITESPACE_COLLAPSE_REGEX, " ")
+            .trim()
+        return when {
+            normalized == "नमस्ते सर मैं जार्विस हूँ" ||
+                normalized == "नमस्ते सर मैं जार्विस हूं" ||
+                normalized == "namaste sir main jarvish hoon" ||
+                normalized == "namaste sir main jarvish hun" ||
+                normalized == "namaste sir main jarvis hoon" ||
+                normalized == "namaste sir main jarvis hun" -> JarvishSoundClip.WELCOME
+            normalized == "आज आप क्या करना पसंद करेंगे सर" ||
+                normalized == "aaj aap kya karna pasand karenge sir" -> JarvishSoundClip.READY
+            normalized == "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है" ||
+                normalized == "aapne jo project banane ko diya tha vah ready ho gaya hai" ||
+                normalized == "aapne jo project banane ko diya tha woh ready ho gaya hai" -> JarvishSoundClip.DONE
+            else -> null
+        }
+    }
+
     private fun resolveEmotionProsody(emotion: String): Pair<Float, Float> {
+        // Subtle cinematic deltas keep Jarvish anchored to the calm, deep reference voice.
         val (pitchDelta, rateDelta) = when (emotion.trim().uppercase(Locale.ROOT)) {
-            "EXCITED" -> 0.16f to 0.10f
-            "HAPPY" -> 0.09f to 0.05f
-            "CARING" -> -0.06f to -0.09f
-            "SERIOUS" -> -0.08f to -0.03f
+            "EXCITED" -> 0.04f to 0.03f
+            "HAPPY" -> 0.02f to 0.01f
+            "CARING" -> -0.03f to -0.04f
+            "SERIOUS" -> -0.04f to -0.02f
             else -> 0.0f to 0.0f
         }
-        val effectivePitch = (voicePitch + pitchDelta).coerceIn(0.65f, 1.25f)
-        val effectiveRate = (voiceSpeed + rateDelta).coerceIn(0.80f, 1.35f)
+        val effectivePitch = (voicePitch + pitchDelta).coerceIn(0.68f, 0.92f)
+        val effectiveRate = (voiceSpeed + rateDelta).coerceIn(0.82f, 1.08f)
         return effectivePitch to effectiveRate
     }
 
@@ -448,8 +497,14 @@ class JarvishTextToSpeech(
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
+        if (isReleased) return
         val queueMode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        engine.speak(text, queueMode, params, utteranceId)
+        runCatching {
+            engine.speak(text, queueMode, params, utteranceId)
+        }.onFailure { err ->
+            Log.e(TAG, "TTS speak failed safely", err)
+            mainHandler.post { listener?.onSpeechError(utteranceId) }
+        }
     }
 
     private fun resolveLocale(text: String, preferredLocaleTag: String): Locale {
@@ -529,7 +584,9 @@ class JarvishTextToSpeech(
     companion object {
         private const val TAG = "JarvishTTS"
         const val DEFAULT_PITCH = 0.78f
-        const val DEFAULT_RATE = 0.98f
+        const val DEFAULT_RATE = 0.92f
+        private val PUNCT_STRIP_REGEX = Regex("[.,!?।\"'`*#_\\-—–:;()\\[\\]{}]")
+        private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 
         @JvmField
         @Volatile

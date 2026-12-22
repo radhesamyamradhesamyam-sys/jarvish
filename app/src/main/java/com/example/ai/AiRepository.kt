@@ -24,7 +24,7 @@ class LocalPlaceholderAiRepository : AiRepository {
         prompt: String,
         languageTag: String,
     ): AiResponse {
-        val text = "Sir, is baare mein mujhe exact jaankari nahi mili, kya aap thoda aur detail mein bata sakte hain?"
+        val text = "Boss, abhi network signal weak lag raha hai. Ek second mein dubara boliye — Advance Mode live answer laane ke liye taiyar hai."
         return AiResponse(text = text, isPlaceholder = false)
     }
 }

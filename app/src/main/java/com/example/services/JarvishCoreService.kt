@@ -24,20 +24,25 @@ import com.example.background.JarvishTaskExecutor
 import com.example.voice.JarvishTextToSpeech
 import com.example.voice.JarvishVoiceLoopController
 import com.example.voice.VoiceLoopCallbacks
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * On-demand Foreground Service (`mediaProjection|microphone`) used ONLY while active
- * Screen Sharing or a requested background voice/automation task is actually executing.
+ * On-demand Foreground Service (`microphone`) used ONLY while a requested
+ * background voice/automation task is actually executing.
+ * `MediaProjection` is owned exclusively by [JarvishScreenCaptureService].
  * Never stays running in the background while idle; calls `stopForeground(STOP_FOREGROUND_REMOVE)`
  * immediately when work completes or goes idle.
  */
 class JarvishCoreService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + JarvishTaskExecutor.dispatcher)
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e(TAG, "Unhandled coroutine exception in JarvishCoreService", throwable)
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + JarvishTaskExecutor.dispatcher + exceptionHandler)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wakeRearmRunnable = Runnable { armWakeMonitorIfEligible() }
 
@@ -112,27 +117,19 @@ class JarvishCoreService : Service() {
         val app = application as? JarvishApp
         val hasMic = app?.crashAndWakeGuard?.canRunVoice(this)
             ?: (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
-        val hasProjection = JarvishServiceBridge.isScreenSharing.value
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasMic && !hasProjection) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !hasMic) {
             return false
         }
 
         val notification = buildNotification()
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                var types = 0
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
-                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                }
-                if (hasProjection) {
-                    types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                }
-                if (types != 0) {
-                    startForeground(NOTIFICATION_ID, notification, types)
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
@@ -183,16 +180,23 @@ class JarvishCoreService : Service() {
                     JarvishServiceBridge.setVoiceAmplitude(0.18f)
                     serviceScope.launch {
                         val lang = settings.getVoiceLanguage()
+                        val sharingActive = JarvishServiceBridge.isScreenSharing.value
+                        if (sharingActive) {
+                            JarvishScreenCaptureService.captureFrameNow()
+                        }
                         val result = app.hybridBrain.process(
                             userInput = text,
                             languageTag = lang,
+                            attachmentType = if (sharingActive) "screen" else null,
                             isVoiceMode = true,
                         )
+                        JarvishServiceBridge.setLiveEmotion(result.emotion)
                         JarvishTaskExecutor.runOnMain {
                             voiceLoopController?.speakReply(
                                 text = result.replyText,
                                 localeTag = lang,
                                 utteranceId = "core_${System.currentTimeMillis()}",
+                                emotion = result.emotion,
                             )
                         }
                     }
@@ -271,16 +275,20 @@ class JarvishCoreService : Service() {
         JarvishServiceBridge.setVoiceAmplitude(0.45f)
         serviceScope.launch {
             val lang = app.settingsManager.getVoiceLanguage()
+            JarvishScreenCaptureService.captureFrameNow()
             val result = app.hybridBrain.process(
-                userInput = "read my screen",
+                userInput = "Is screen ko dekho aur short Hindi/Hinglish mein samjhao.",
                 languageTag = lang,
+                attachmentType = "screen",
                 isVoiceMode = true,
             )
+            JarvishServiceBridge.setLiveEmotion(result.emotion)
             JarvishTaskExecutor.runOnMain {
                 voiceLoopController?.speakReply(
                     text = result.replyText,
                     localeTag = lang,
                     utteranceId = "vision_${System.currentTimeMillis()}",
+                    emotion = result.emotion,
                 )
             }
         }

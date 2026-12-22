@@ -116,7 +116,7 @@ class UshaSettingsManager(context: Context) {
         const val DEFAULT_LANGUAGE = "hi-IN"
         const val DEFAULT_AUTO_LISTEN = true
         const val DEFAULT_PITCH = 0.78f
-        const val DEFAULT_SPEED = 0.98f
+        const val DEFAULT_SPEED = 0.92f
         const val DEFAULT_SPEAK_IN_TEXT_MODE = false
         const val DEFAULT_HUD_DARK_MODE = false
         const val DEFAULT_HANDS_FREE_WAKE = true

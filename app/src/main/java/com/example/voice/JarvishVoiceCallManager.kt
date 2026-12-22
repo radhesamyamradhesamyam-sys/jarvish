@@ -228,97 +228,10 @@ class JarvishVoiceCallManager(context: Context) {
         onAmplitudeChanged: (Float) -> Unit,
         onSpeechInterrupt: () -> Unit,
     ) {
-        if (isReleased.get() || !hasRecordPermission()) return
-        if (!isBargeInActive.compareAndSet(false, true)) return
-
-        workerHandler.post {
-            val minBuffer = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE_HZ,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-            if (minBuffer <= 0) {
-                isBargeInActive.set(false)
-                return@post
-            }
-
-            var recorder: AudioRecord? = null
-            try {
-                val created = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minBuffer.coerceAtLeast(DEFAULT_BUFFER_BYTES),
-                )
-                if (created.state != AudioRecord.STATE_INITIALIZED) {
-                    created.release()
-                    isBargeInActive.set(false)
-                    return@post
-                }
-                recorder = created
-                activeRecorder = created
-                attachHardwareEffects(created.audioSessionId)
-
-                val buffer = ShortArray((minBuffer / 2).coerceAtLeast(256))
-                created.startRecording()
-                if (created.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    isBargeInActive.set(false)
-                    return@post
-                }
-
-                val startTimeMs = System.currentTimeMillis()
-                var hotFrames = 0
-                var lastAmpPostMs = 0L
-
-                while (isBargeInActive.get() && !isReleased.get()) {
-                    val read = created.read(buffer, 0, buffer.size)
-                    if (read <= 0) break
-
-                    var sum = 0.0
-                    for (i in 0 until read) {
-                        val s = buffer[i].toDouble()
-                        sum += s * s
-                    }
-                    val rms = sqrt(sum / read)
-                    val normalized = ((rms - NOISE_FLOOR_RMS) / PEAK_RMS_RANGE)
-                        .toFloat()
-                        .coerceIn(0f, 1f)
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastAmpPostMs >= 45L) {
-                        lastAmpPostMs = now
-                        mainHandler.post { onAmplitudeChanged(normalized) }
-                    }
-
-                    if (now - startTimeMs < ONSET_GRACE_MS) {
-                        continue
-                    }
-
-                    if (rms >= BARGE_IN_RMS_THRESHOLD) {
-                        hotFrames++
-                        if (hotFrames >= REQUIRED_HOT_FRAMES) {
-                            isBargeInActive.set(false)
-                            releaseHardwareEffects()
-                            safeCloseRecorder(created)
-                            recorder = null
-                            activeRecorder = null
-                            mainHandler.post { onSpeechInterrupt() }
-                            return@post
-                        }
-                    } else {
-                        hotFrames = (hotFrames - 1).coerceAtLeast(0)
-                    }
-                }
-            } catch (t: Throwable) {
-                Log.w(TAG, "Barge-in monitor exited safely", t)
-            } finally {
-                isBargeInActive.set(false)
-                releaseHardwareEffects()
-                recorder?.let { safeCloseRecorder(it) }
-                activeRecorder = null
-            }
-        }
+        // Intentionally disabled: SpeechRecognizer owns exclusive microphone access
+        // so Android never shows the "cannot record now" conflict popup.
+        isBargeInActive.set(false)
+        return
     }
 
     fun stopBargeInMonitor() {

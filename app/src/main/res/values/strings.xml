@@ -275,15 +275,6 @@
     <string name="settings_pc_link_test">Test PC</string>
     <string name="settings_pc_link_testing">Connecting…</string>
 
-    <!-- Google Sign-In & Firebase Cloud Sync -->
-    <string name="auth_title">Sign in to Jarvish</string>
-    <string name="auth_subtitle">Sync your conversations securely with Google and unlock cloud intelligence.</string>
-    <string name="auth_google_button">Sign in with Google</string>
-    <string name="auth_signing_in">Signing in…</string>
-    <string name="settings_account_section">Cloud Account</string>
-    <string name="settings_account_synced">Synced with Firebase</string>
-    <string name="settings_account_sign_out">Sign out</string>
-
     <!-- Biometric Security Vault -->
     <string name="settings_vault_section">Security Vault (Biometric)</string>
     <string name="settings_vault_desc">AES-256-GCM encrypted on-device storage guarded by fingerprint, face, or screen lock.</string>
@@ -303,8 +294,7 @@
     <string name="mood_caring">CARING</string>
     <string name="mood_excited">EXCITED</string>
     <string name="mood_serious">SERIOUS</string>
-    <string name="ai_status_ready">AI Ready</string>
-    <string name="ai_status_local">Local Mode</string>
+    <string name="ai_status_ready">Advance Mode</string>
 
     <!-- Autonomous App-Factory Card -->
     <string name="settings_factory_section">Autonomous App-Factory</string>
@@ -316,4 +306,41 @@
     <string name="settings_factory_auto_poll_btn">Auto-Poll</string>
     <string name="settings_factory_stop_poll_btn">Stop Poll</string>
     <string name="settings_factory_last_job">Last job: %1$s</string>
+
+    <!-- Mission Control Dashboard (Settings Replacement) -->
+    <string name="mission_title">Mission Control</string>
+    <string name="mission_subtitle">AI-Autonomous · Live Project Monitor</string>
+    <string name="mission_cd_refresh">Refresh live mission status</string>
+    <string name="mission_cd_auto_poll">Toggle live auto-polling</string>
+    <string name="mission_active_header">ACTIVE MISSION</string>
+    <string name="mission_idle_title">Idle — Ready for Boss’s Order</string>
+    <string name="mission_idle_stage">Voice loop, wake monitor &amp; auto-speak active</string>
+    <string name="mission_progress_pct">%1$d%%</string>
+    <string name="mission_stage_architect">Architecting</string>
+    <string name="mission_stage_coding">Coding</string>
+    <string name="mission_stage_github">GitHub</string>
+    <string name="mission_stage_healing">Self-Healing</string>
+    <string name="mission_stage_ready">APK Ready</string>
+    <string name="mission_status_running">In Progress</string>
+    <string name="mission_status_completed">Completed</string>
+    <string name="mission_status_failed">Failed</string>
+    <string name="mission_status_ready">Ready</string>
+    <string name="mission_autonomous_note">Voice speed, pitch, tone, language &amp; theme are controlled autonomously by Jarvish. Just say or type a command in chat.</string>
+    <string name="mission_projects_header">Projects &amp; Builds</string>
+    <string name="mission_projects_count">%1$d tracked</string>
+    <string name="mission_projects_empty_title">No projects tracked yet</string>
+    <string name="mission_projects_empty_body">Say “build app ExpenseTracker: with charts” or “add project MyApp” and live progress will appear here.</string>
+    <string name="mission_link_repo">GitHub Repo</string>
+    <string name="mission_link_build">Build Link</string>
+    <string name="mission_footer_title">System &amp; Server Status</string>
+    <string name="mission_footer_perm_mic">Mic</string>
+    <string name="mission_footer_perm_overlay">Overlay</string>
+    <string name="mission_footer_perm_accessibility">Accessibility</string>
+    <string name="mission_footer_status_on">ON</string>
+    <string name="mission_footer_status_off">OFF</string>
+    <string name="mission_footer_server_label">Cloud Server</string>
+    <string name="mission_footer_server_unset">Not configured</string>
+    <string name="mission_footer_server_online">Connected</string>
+    <string name="mission_footer_server_standby">Standby</string>
+    <string name="mission_footer_check_btn">Sync</string>
 </resources>

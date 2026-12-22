@@ -58,6 +58,9 @@ object JarvishServiceBridge {
     var onVoiceAskRequested: (() -> Unit)? = null
     var onStopCoreRequested: (() -> Unit)? = null
     var onContactsPermissionRequested: (() -> Unit)? = null
+    var onThemeChangeRequested: ((darkMode: Boolean?) -> Unit)? = null
+    var onClearChatsRequested: (() -> Unit)? = null
+    var onVoiceTuningRequested: ((pitch: Float?, speed: Float?, languageTag: String?) -> Unit)? = null
 
     fun setRequestedBrightness(level: Float) {
         _requestedBrightness.value = level.coerceIn(0.05f, 1.0f)
@@ -105,6 +108,77 @@ object JarvishServiceBridge {
         if (muted) {
             _isVoiceActive.value = false
             _voiceAmplitude.value = 0f
+        }
+    }
+
+    data class ActiveDeviceAction(
+        val id: String,
+        val title: String,
+        val stage: String,
+        val progressPercent: Int,
+        val isFailed: Boolean = false,
+        val isCompleted: Boolean = false,
+        val updatedAt: Long = System.currentTimeMillis(),
+    )
+
+    private val _activeDeviceAction = MutableStateFlow<ActiveDeviceAction?>(null)
+    val activeDeviceAction: StateFlow<ActiveDeviceAction?> = _activeDeviceAction.asStateFlow()
+
+    fun publishDeviceAction(
+        id: String,
+        title: String,
+        stage: String,
+        progressPercent: Int,
+        isFailed: Boolean = false,
+        isCompleted: Boolean = false,
+    ) {
+        _activeDeviceAction.value = ActiveDeviceAction(
+            id = id,
+            title = title,
+            stage = stage,
+            progressPercent = progressPercent.coerceIn(0, 100),
+            isFailed = isFailed,
+            isCompleted = isCompleted,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun clearDeviceAction() {
+        _activeDeviceAction.value = null
+    }
+
+    private val micOwnerLock = Any()
+
+    @Volatile
+    private var activeMicOwnerId: String? = null
+
+    @Volatile
+    private var activeMicReleaseCallback: (() -> Unit)? = null
+
+    /**
+     * Enforces strictly one active SpeechRecognizer owner across MainActivity and JarvishCoreService.
+     * Automatically releases any previous owner before granting the microphone.
+     */
+    fun claimMicrophoneOwner(ownerId: String, onRelease: () -> Unit) {
+        val previousToRelease: (() -> Unit)?
+        synchronized(micOwnerLock) {
+            if (activeMicOwnerId != null && activeMicOwnerId != ownerId) {
+                previousToRelease = activeMicReleaseCallback
+            } else {
+                previousToRelease = null
+            }
+            activeMicOwnerId = ownerId
+            activeMicReleaseCallback = onRelease
+        }
+        previousToRelease?.invoke()
+    }
+
+    fun releaseMicrophoneOwner(ownerId: String) {
+        synchronized(micOwnerLock) {
+            if (activeMicOwnerId == ownerId) {
+                activeMicOwnerId = null
+                activeMicReleaseCallback = null
+            }
         }
     }
 
