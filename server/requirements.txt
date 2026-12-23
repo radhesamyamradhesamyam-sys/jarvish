@@ -10,3 +10,7 @@ PyGithub==2.5.0
 Pillow==11.1.0
 numpy==2.2.3
 moviepy==2.1.2
+google-api-python-client==2.162.0
+google-auth-oauthlib==1.2.1
+requests==2.32.3
+pypdf==5.3.0

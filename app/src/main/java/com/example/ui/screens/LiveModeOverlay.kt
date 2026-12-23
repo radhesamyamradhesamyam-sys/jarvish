@@ -91,9 +91,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
 import com.example.data.local.VoiceLanguage
-import com.example.services.JarvishCloudOrbView
+import com.example.floating.GeminiReactiveCloudOrb
 import com.example.ui.components.JarvishEqualizerBars
-import com.example.ui.components.JarvishTelemetryStrip
 import com.example.ui.state.LiveVoiceState
 import com.example.ui.theme.JarvishHudColors
 
@@ -317,12 +316,6 @@ fun LiveModeOverlay(
                 }
             }
 
-            // Minimal Live Telemetry Strip
-            JarvishTelemetryStrip(
-                isListening = voiceState == LiveVoiceState.LISTENING && !muted,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-
             // Active status pills
             AnimatedVisibility(
                 visible = screenShareActive || muted || moodLabel != null,
@@ -398,19 +391,20 @@ fun LiveModeOverlay(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(bottom = 16.dp),
                 ) {
-                    val smoothedRms by animateFloatAsState(
-                        targetValue = when {
-                            muted -> 0f
-                            voiceState == LiveVoiceState.SPEAKING -> maxOf(micLevel, 0.34f)
-                            voiceState == LiveVoiceState.THINKING -> 0.22f
-                            voiceState == LiveVoiceState.LISTENING -> micLevel
-                            else -> 0f
-                        },
-                        animationSpec = spring(dampingRatio = 0.75f, stiffness = 260f),
-                        label = "cloud_orb_rms",
-                    )
-                    val orbScale = 1f + (smoothedRms * 0.14f)
-                    val haloScale = (1.06f + smoothedRms * 0.26f) * (0.97f + 0.03f * ambientPulse)
+                    val orbMode = when {
+                        muted -> "IDLE"
+                        voiceState == LiveVoiceState.SPEAKING -> "SPEAKING"
+                        voiceState == LiveVoiceState.THINKING -> "THINKING"
+                        voiceState == LiveVoiceState.LISTENING -> "LISTENING"
+                        else -> "IDLE"
+                    }
+                    val orbAmplitude = when {
+                        muted -> 0.10f
+                        voiceState == LiveVoiceState.SPEAKING -> maxOf(micLevel, 0.36f)
+                        voiceState == LiveVoiceState.THINKING -> 0.28f
+                        voiceState == LiveVoiceState.LISTENING -> micLevel.coerceIn(0.10f, 1.0f)
+                        else -> 0.10f
+                    }
 
                     Box(
                         modifier = Modifier
@@ -426,51 +420,15 @@ fun LiveModeOverlay(
                             .testTag("live_core_button"),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // Expanding smooth white-blue-cyan wave halo reacting to live RMS amplitude
-                        Box(
-                            modifier = Modifier
-                                .size(226.dp)
-                                .graphicsLayer {
-                                    scaleX = haloScale
-                                    scaleY = haloScale
-                                }
-                                .drawWithCache {
-                                    val waveBrush = Brush.radialGradient(
-                                        colors = listOf(
-                                            moodColor.copy(alpha = if (muted) 0.12f else 0.34f),
-                                            palette.accentBlue.copy(alpha = if (muted) 0.06f else 0.20f),
-                                            Color.Transparent,
-                                        ),
-                                    )
-                                    onDrawBehind {
-                                        drawCircle(brush = waveBrush)
-                                    }
-                                },
-                        )
-
-                        // Instant rotating frosted Cloud Circle Orb reacting to voice + mood
-                        AndroidView(
-                            factory = { ctx ->
-                                JarvishCloudOrbView(ctx).apply {
-                                    contentDescription = ctx.getString(R.string.cd_jarvish_core)
-                                    isMuted = muted
-                                    isScreenSharing = screenShareActive
-                                    emotion = normalizedEmotion
-                                    setVoiceAmplitude(smoothedRms)
-                                }
-                            },
-                            update = { view ->
-                                view.isMuted = muted
-                                view.isScreenSharing = screenShareActive
-                                view.emotion = normalizedEmotion
-                                view.setVoiceAmplitude(smoothedRms)
-                            },
-                            modifier = Modifier
-                                .size(214.dp)
-                                .graphicsLayer {
-                                    scaleX = orbScale
-                                    scaleY = orbScale
-                                },
+                        GeminiReactiveCloudOrb(
+                            mode = orbMode,
+                            voiceAmplitude = orbAmplitude,
+                            orbSize = 248.dp,
+                            emotion = normalizedEmotion,
+                            isMuted = muted,
+                            isScreenSharing = screenShareActive,
+                            enableGestures = false,
+                            contentDescriptionText = stringResource(R.string.cd_jarvish_core),
                         )
                     }
 

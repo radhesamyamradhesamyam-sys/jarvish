@@ -39,6 +39,9 @@ object JarvishOnlineActionEngine {
     private val waContactRegex = Regex(
         "(?i)(?:whatsapp|व्हाट्सएप|व्हाट्सऐप)\\s*(?:par|pe|mein|पर|में)?\\s*([a-zA-Z0-9\\u0900-\\u097F\\s]+?)\\s*(?:ko|to|को)\\s*(?:message|msg|मैसेज|संदेश|likho|bhejo|भेजो)",
     )
+    private val waContactTrailingMsgRegex = Regex(
+        "(?i)(?:whatsapp|व्हाट्सएप|व्हाट्सऐप)\\s*(?:par|pe|mein|पर|में)?\\s*([a-zA-Z0-9\\u0900-\\u097F]+)\\s*(?:ko|to|को)\\s+(.+?)\\s*(?:bhejo|likho|send|भेजो|लिखो)\\s*$",
+    )
     private val waDirectMessageTriggerRegex = Regex(
         "(?i)(message\\s+bhejo|msg\\s+bhejo|send\\s+message|मैसेज\\s+भेजो|संदेश\\s+भेजो|whatsapp\\s+(par|pe|mein).*?(bhejo|likho|send|msg|message)|व्हाट्सएप\\s*(पर|में).*?(भेजो|लिखो|मैसेज))",
     )
@@ -174,10 +177,13 @@ object JarvishOnlineActionEngine {
         preferHindi: Boolean,
     ): String {
         val phoneMatch = phoneRegex.find(rawCommand.replace(" ", ""))
-        val msgBody = if (waMsgExtractRegex.containsMatchIn(rawCommand)) {
-            rawCommand.replace(waMsgExtractRegex, "").trim().ifBlank { "Hello" }
-        } else {
-            "Hello"
+        val trailingMatch = waContactTrailingMsgRegex.find(rawCommand)
+        val msgBody = when {
+            waMsgExtractRegex.containsMatchIn(rawCommand) ->
+                rawCommand.replace(waMsgExtractRegex, "").trim().ifBlank { "Hello" }
+            trailingMatch != null ->
+                trailingMatch.groupValues[2].trim().ifBlank { "Hello" }
+            else -> "Hello"
         }
 
         if (phoneMatch != null) {
@@ -208,7 +214,9 @@ object JarvishOnlineActionEngine {
         }
 
         val nameMatch = waContactRegex.find(rawCommand)
-        val contactName = nameMatch?.groupValues?.get(1)?.trim().orEmpty()
+        val contactName = nameMatch?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: trailingMatch?.groupValues?.get(1)?.trim().orEmpty()
         val launchIntent = context.packageManager.getLaunchIntentForPackage("com.whatsapp")?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -322,8 +330,11 @@ object JarvishAutoAccessibilityBridge {
                 if (now - actionTimestamp < YT_SETTLE_DELAY_MS) return
                 val pkg = root.packageName?.toString().orEmpty()
                 if (pkg.isNotEmpty() && !pkg.contains("youtube", ignoreCase = true)) return
-                val dm = service.resources.displayMetrics
-                performTap(service, dm.widthPixels * 0.5f, dm.heightPixels * 0.32f)
+                val clickedNode = clickFirstYouTubeVideoNode(root)
+                if (!clickedNode) {
+                    val dm = service.resources.displayMetrics
+                    performTap(service, dm.widthPixels * 0.5f, dm.heightPixels * 0.32f)
+                }
                 lastStepAtMs = now
                 clearPending()
             }
@@ -409,6 +420,29 @@ object JarvishAutoAccessibilityBridge {
             searchBtn[0].performAction(AccessibilityNodeInfo.ACTION_CLICK)
             lastStepAtMs = now
         }
+    }
+
+    private fun clickFirstYouTubeVideoNode(root: AccessibilityNodeInfo): Boolean {
+        val candidateIds = listOf(
+            "com.google.android.youtube:id/thumbnail",
+            "com.google.android.youtube:id/video_info_view",
+            "com.google.android.youtube:id/title",
+        )
+        for (id in candidateIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(id)
+            if (!nodes.isNullOrEmpty()) {
+                for (node in nodes) {
+                    var clickable: AccessibilityNodeInfo? = node
+                    while (clickable != null && !clickable.isClickable) {
+                        clickable = clickable.parent
+                    }
+                    if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun performTap(service: AccessibilityService, x: Float, y: Float) {

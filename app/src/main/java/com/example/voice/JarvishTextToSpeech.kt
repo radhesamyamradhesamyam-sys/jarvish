@@ -26,6 +26,7 @@ interface JarvishSpeechListener {
     fun onSpeechStart(utteranceId: String)
     fun onSpeechDone(utteranceId: String)
     fun onSpeechError(utteranceId: String)
+    fun onSpeechLevel(level: Float) {}
 }
 
 /**
@@ -58,6 +59,43 @@ class JarvishTextToSpeech(
     private val pendingQueue = ArrayDeque<PendingUtterance>()
     private val cachedVoicesByLang = mutableMapOf<String, Voice>()
     private var voiceCallMode = false
+    private var speechPulseTick = 0
+    private var speechWordBoost = 0f
+    private var isSpeechLevelTicking = false
+    private val speechLevelTicker = object : Runnable {
+        override fun run() {
+            if (isReleased || !isSpeaking()) {
+                isSpeechLevelTicking = false
+                speechWordBoost = 0f
+                listener?.onSpeechLevel(0.10f)
+                return
+            }
+            speechPulseTick++
+            // Natural syllable-cadence glow envelope synced with real word onRangeStart boosts
+            val waveA = kotlin.math.sin(speechPulseTick * 0.52)
+            val waveB = kotlin.math.cos(speechPulseTick * 0.23)
+            val cadence = (0.44f + (waveA * 0.20 + waveB * 0.12).toFloat())
+            val level = (cadence + speechWordBoost).coerceIn(0.18f, 1.0f)
+            speechWordBoost *= 0.62f
+            listener?.onSpeechLevel(level)
+            mainHandler.postDelayed(this, SPEECH_LEVEL_INTERVAL_MS)
+        }
+    }
+
+    private fun startSpeechLevelTicker() {
+        speechWordBoost = 0.28f
+        if (isSpeechLevelTicking) return
+        isSpeechLevelTicking = true
+        mainHandler.removeCallbacks(speechLevelTicker)
+        mainHandler.post(speechLevelTicker)
+    }
+
+    private fun stopSpeechLevelTicker() {
+        isSpeechLevelTicking = false
+        speechWordBoost = 0f
+        mainHandler.removeCallbacks(speechLevelTicker)
+        listener?.onSpeechLevel(0.10f)
+    }
 
     init {
         tts = TextToSpeech(appContext) { status ->
@@ -180,6 +218,16 @@ class JarvishTextToSpeech(
                     mainHandler.post {
                         activeUtteranceId = id
                         listener?.onSpeechStart(id)
+                        startSpeechLevelTicker()
+                    }
+                }
+
+                override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                    if (isReleased) return
+                    mainHandler.post {
+                        val wordLen = (end - start).coerceIn(1, 12)
+                        speechWordBoost = (0.28f + wordLen * 0.025f).coerceAtMost(0.54f)
+                        listener?.onSpeechLevel((0.68f + wordLen * 0.025f).coerceAtMost(1.0f))
                     }
                 }
 
@@ -187,6 +235,7 @@ class JarvishTextToSpeech(
                     val id = utteranceId ?: return
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
+                        stopSpeechLevelTicker()
                         listener?.onSpeechDone(id)
                     }
                 }
@@ -196,6 +245,7 @@ class JarvishTextToSpeech(
                     val id = utteranceId ?: "tts_error"
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
+                        stopSpeechLevelTicker()
                         listener?.onSpeechError(id)
                     }
                 }
@@ -204,6 +254,7 @@ class JarvishTextToSpeech(
                     val id = utteranceId ?: "tts_error_$errorCode"
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
+                        stopSpeechLevelTicker()
                         listener?.onSpeechError(id)
                     }
                 }
@@ -322,6 +373,7 @@ class JarvishTextToSpeech(
                 releaseMediaPlayer(mp)
                 mainHandler.post {
                     if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                    stopSpeechLevelTicker()
                     onComplete?.invoke()
                     listener?.onSpeechDone(utteranceId)
                 }
@@ -332,6 +384,7 @@ class JarvishTextToSpeech(
                 releaseMediaPlayer(mp)
                 mainHandler.post {
                     if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                    stopSpeechLevelTicker()
                     onComplete?.invoke()
                     listener?.onSpeechError(utteranceId)
                 }
@@ -343,14 +396,18 @@ class JarvishTextToSpeech(
                     releaseMediaPlayer(mp)
                     return@setOnPreparedListener
                 }
-                mainHandler.post { listener?.onSpeechStart(utteranceId) }
+                mainHandler.post {
+                    listener?.onSpeechStart(utteranceId)
+                }
                 runCatching {
                     mp.start()
+                    mainHandler.post { startSpeechLevelTicker() }
                 }.onFailure { err ->
                     Log.e(TAG, "MediaPlayer start failed for clip=${clip.name}", err)
                     releaseMediaPlayer(mp)
                     mainHandler.post {
                         if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                        stopSpeechLevelTicker()
                         onComplete?.invoke()
                         listener?.onSpeechError(utteranceId)
                     }
@@ -522,6 +579,7 @@ class JarvishTextToSpeech(
     fun stop() {
         pendingQueue.clear()
         activeUtteranceId = null
+        stopSpeechLevelTicker()
         runCatching { tts?.stop() }
         mediaPlayer?.let { releaseMediaPlayer(it) }
     }
@@ -583,6 +641,7 @@ class JarvishTextToSpeech(
 
     companion object {
         private const val TAG = "JarvishTTS"
+        private const val SPEECH_LEVEL_INTERVAL_MS = 60L
         const val DEFAULT_PITCH = 0.78f
         const val DEFAULT_RATE = 0.92f
         private val PUNCT_STRIP_REGEX = Regex("[.,!?।\"'`*#_\\-—–:;()\\[\\]{}]")

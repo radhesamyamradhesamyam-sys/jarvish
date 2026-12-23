@@ -256,6 +256,32 @@ class JarvishAccessibilityService : AccessibilityService() {
         return performMultiTouchGesture(listOf(path to durationMs))
     }
 
+    fun tapAt(x: Float, y: Float, durationMs: Long = 90L): Boolean =
+        performTap(x, y, durationMs)
+
+    /**
+     * Dispatches a smooth directional swipe/scroll gesture from (startX, startY) to (endX, endY).
+     */
+    fun swipe(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        durationMs: Long = 320L,
+    ): Boolean = performMultiFingerSwipe(
+        startPoints = listOf(startX to startY),
+        endPoints = listOf(endX to endY),
+        durationMs = durationMs,
+    )
+
+    /**
+     * Dispatches a simultaneous multi-touch tap/hold gesture across 1..5 screen points.
+     */
+    fun multiTouchGesture(
+        pointsList: List<Pair<Float, Float>>,
+        durationMs: Long = 90L,
+    ): Boolean = performMultiFingerTap(pointsList, durationMs)
+
     /**
      * Simultaneous 2-to-5 finger tap gesture using parallel StrokeDescription paths.
      */

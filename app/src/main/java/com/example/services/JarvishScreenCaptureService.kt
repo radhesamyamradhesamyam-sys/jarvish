@@ -357,6 +357,7 @@ class JarvishScreenCaptureService : Service() {
         JarvishServiceBridge.setScreenSharing(false)
         JarvishServiceBridge.onStopScreenShareRequested?.invoke()
         runCatching { JarvishFloatingOverlayService.stop(this) }
+        runCatching { com.example.floating.JarvishInstantOrbService.stop(this) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

@@ -64,16 +64,28 @@ class JarvishVoiceLoopController(
                     if (isDestroyed) return
                     mainHandler.removeCallbacks(restartListeningRunnable)
                     stopSpeechRecognizerOnly()
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "SPEAKING"
                     callbacks.onSpeakingStarted(utteranceId)
+                }
+
+                override fun onSpeechLevel(level: Float) {
+                    if (isDestroyed) return
+                    val normalized = level.coerceIn(0.10f, 1.0f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = normalized
+                    com.example.services.JarvishServiceBridge.setVoiceAmplitude(normalized)
+                    callbacks.onRmsLevelChanged(normalized)
                 }
 
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
                     if (utteranceId.startsWith("stream_part_")) return
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
+                        com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
+                        com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
                         callbacks.onIdle()
                     }
                 }
@@ -81,10 +93,13 @@ class JarvishVoiceLoopController(
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
                     if (utteranceId.startsWith("stream_part_")) return
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
+                        com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
+                        com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
                         callbacks.onIdle()
                     }
                 }
@@ -287,6 +302,7 @@ class JarvishVoiceLoopController(
             object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     consecutiveSilentRetries = 0
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                     callbacks.onListeningStarted()
                 }
 
@@ -294,17 +310,23 @@ class JarvishVoiceLoopController(
 
                 override fun onRmsChanged(rmsdB: Float) {
                     val nativeEnergy = audioEnergyMonitor.processRmsDb(rmsdB)
-                    callbacks.onRmsLevelChanged(nativeEnergy)
+                    val orbLevel = ((rmsdB + 2f) / 10f).coerceIn(0.10f, 1.0f)
+                    val blended = maxOf(nativeEnergy, orbLevel).coerceIn(0.10f, 1.0f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = blended
+                    com.example.services.JarvishServiceBridge.setVoiceAmplitude(blended)
+                    callbacks.onRmsLevelChanged(blended)
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
-                    callbacks.onRmsLevelChanged(0f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
+                    callbacks.onRmsLevelChanged(0.10f)
                 }
 
                 override fun onError(error: Int) {
-                    callbacks.onRmsLevelChanged(0f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
+                    callbacks.onRmsLevelChanged(0.10f)
                     if (isDestroyed) return
                     val isNoMatchOrTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT

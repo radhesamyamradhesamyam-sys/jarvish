@@ -17,6 +17,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 
 from agency_worker import agency_router, start_agency_scheduler
+from knowledge_server import init_knowledge_db, knowledge_router
 
 load_dotenv()
 
@@ -26,12 +27,14 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
+    init_knowledge_db()
     start_agency_scheduler()
     yield
 
 
 app = FastAPI(title="JARVIS Autonomous App-Factory", lifespan=_app_lifespan)
 app.include_router(agency_router)
+app.include_router(knowledge_router)
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
@@ -389,6 +392,8 @@ class CartoonRenderRequest(BaseModel):
     style: str = "Oggy & Tom-Jerry Slapstick"
     duration_sec: int = Field(default=12, ge=3, le=120)
     shorts: bool = False
+    upload_youtube: bool = False
+    privacy_status: str = "private"
 
 
 def _run_cartoon_render_job(job_id: str, req: CartoonRenderRequest) -> None:
@@ -408,14 +413,27 @@ def _run_cartoon_render_job(job_id: str, req: CartoonRenderRequest) -> None:
             duration_sec=req.duration_sec,
             shorts=req.shorts,
         )
+
+        yt_result: dict[str, Any] | None = None
+        if req.upload_youtube:
+            _update_job(job_id, status="YOUTUBE_UPLOAD")
+            from youtube_publisher import upload_episode_to_youtube
+
+            yt_result = upload_episode_to_youtube(
+                video_path=result["output_mp4"],
+                story_concept=req.story_concept,
+                privacy_status=req.privacy_status,
+            )
+
         _update_job(
             job_id,
-            status="COMPLETED",
+            status="PUBLISHED" if (yt_result and yt_result.get("uploaded")) else "COMPLETED",
             app_name=result.get("episode_title", "2D Cartoon Episode"),
             output_mp4=result["output_mp4"],
             file_path=result["output_mp4"],
             resolution=result["resolution"],
             total_frames=result["total_frames"],
+            youtube=yt_result,
         )
     except Exception as exc:
         logger.exception("24-FPS cartoon render job %s failed", job_id)
@@ -458,7 +476,7 @@ async def get_job(job_id: str):
 async def download_rendered_video(job_id: str):
     with _jobs_lock:
         job = build_jobs.get(job_id)
-        if job is None or job.get("status") != "COMPLETED":
+        if job is None or job.get("status") not in ("COMPLETED", "PUBLISHED"):
             raise HTTPException(status_code=404, detail="Video ready nahi hai")
         raw_path = job.get("file_path") or job.get("output_mp4")
 

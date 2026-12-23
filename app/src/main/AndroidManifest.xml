@@ -87,6 +87,12 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- Instant 0ms Compose Cloud Circle Orb Overlay Service -->
+        <service
+            android:name=".floating.JarvishInstantOrbService"
+            android:enabled="true"
+            android:exported="false" />
+
         <!-- External App Control & Multi-Touch Accessibility Service -->
         <service
             android:name=".services.JarvishAccessibilityService"

@@ -443,16 +443,26 @@ class JarvishGeminiBrain(context: Context) {
     suspend fun locateScreenAction(
         jpegBytes: ByteArray,
         instruction: String,
+        accessibilityNodes: List<String> = emptyList(),
+        screenWidthPx: Int = 1080,
+        screenHeightPx: Int = 2400,
     ): ScreenActionPlan? {
         if (!isFirebaseReady() || instruction.isBlank()) return null
         val bitmap = runCatching {
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
         }.getOrNull() ?: return null
 
+        val nodeSummary = if (accessibilityNodes.isNotEmpty()) {
+            "\nVisible accessibility labels: " +
+                accessibilityNodes.take(35).joinToString(" | ").take(1200)
+        } else {
+            ""
+        }
+
         val prompt = content {
             image(bitmap)
             text(
-                "Boss command: \"$instruction\". Return ONLY the JSON action plan with normalized coordinates between 0.0 and 1.0.",
+                "Boss command: \"$instruction\".$nodeSummary\nReturn ONLY the JSON action plan with normalized coordinates (0.0 to 1.0 preferred; 0 to 1000 also supported).",
             )
         }
 
@@ -467,7 +477,7 @@ class JarvishGeminiBrain(context: Context) {
                 }
                 buffer.toString().trim()
             }
-            parseScreenActionPlan(raw)
+            parseScreenActionPlan(raw, screenWidthPx, screenHeightPx)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -478,7 +488,22 @@ class JarvishGeminiBrain(context: Context) {
         }
     }
 
-    private fun parseScreenActionPlan(raw: String): ScreenActionPlan? {
+    private fun normalizeCoord(value: Double, maxPixel: Int): Float {
+        if (!value.isFinite()) return 0.5f
+        val normalized = when {
+            value in 0.0..1.0 -> value
+            value > 1.0 && value <= 1000.0 -> value / 1000.0
+            value > 1000.0 -> value / maxPixel.coerceAtLeast(1).toDouble()
+            else -> 0.02
+        }
+        return normalized.toFloat().coerceIn(0.02f, 0.98f)
+    }
+
+    private fun parseScreenActionPlan(
+        raw: String,
+        screenWidthPx: Int = 1080,
+        screenHeightPx: Int = 2400,
+    ): ScreenActionPlan? {
         val start = raw.indexOf('{')
         val end = raw.lastIndexOf('}')
         if (start == -1 || end <= start) return null
@@ -486,10 +511,10 @@ class JarvishGeminiBrain(context: Context) {
         return runCatching {
             val obj = org.json.JSONObject(jsonStr)
             val action = obj.optString("action", "NONE").trim().uppercase()
-            val x = obj.optDouble("x", 0.5).toFloat().coerceIn(0.02f, 0.98f)
-            val y = obj.optDouble("y", 0.5).toFloat().coerceIn(0.02f, 0.98f)
-            val x2 = obj.optDouble("x2", x.toDouble()).toFloat().coerceIn(0.02f, 0.98f)
-            val y2 = obj.optDouble("y2", y.toDouble()).toFloat().coerceIn(0.02f, 0.98f)
+            val x = normalizeCoord(obj.optDouble("x", 0.5), screenWidthPx)
+            val y = normalizeCoord(obj.optDouble("y", 0.5), screenHeightPx)
+            val x2 = normalizeCoord(obj.optDouble("x2", x.toDouble()), screenWidthPx)
+            val y2 = normalizeCoord(obj.optDouble("y2", y.toDouble()), screenHeightPx)
             val durationMs = obj.optLong("durationMs", if (action == "SWIPE") 320L else if (action.contains("HOLD") || action == "LONG_PRESS") 650L else 95L)
                 .coerceIn(40L, 4_000L)
             val spoken = obj.optString("spoken", "").trim()
@@ -501,7 +526,7 @@ class JarvishGeminiBrain(context: Context) {
                         val px = p.optDouble("x", Double.NaN)
                         val py = p.optDouble("y", Double.NaN)
                         if (px.isFinite() && py.isFinite()) {
-                            add(px.toFloat().coerceIn(0.02f, 0.98f) to py.toFloat().coerceIn(0.02f, 0.98f))
+                            add(normalizeCoord(px, screenWidthPx) to normalizeCoord(py, screenHeightPx))
                         }
                     }
                 }
@@ -838,7 +863,7 @@ JARVIS: "${jarvishReply.take(800)}"
 
         private const val VISION_ACTION_SYSTEM_INSTRUCTION = """
 You are JARVIS Precision Android UI & Gaming Gesture Locator.
-Look at the attached phone screenshot and map the user's command to ONE exact gesture using normalized coordinates (0.0 = left/top, 1.0 = right/bottom).
+Look at the attached phone screenshot (plus any visible accessibility node labels) and map the user's command to ONE exact gesture using normalized coordinates (0.0 = left/top, 1.0 = right/bottom; 0-1000 scale is also accepted and converted automatically).
 
 Return ONLY a single raw JSON object with NO markdown fences and NO extra text:
 {
@@ -849,14 +874,15 @@ Return ONLY a single raw JSON object with NO markdown fences and NO extra text:
   "y2": 0.5,
   "points": [{"x": 0.3, "y": 0.6}, {"x": 0.7, "y": 0.6}],
   "durationMs": 95,
-  "spoken": "Short natural Hinglish confirmation for Boss"
+  "spoken": "Short natural Hinglish confirmation for Sir"
 }
 
 Rules:
-- For single button/icon taps, use "TAP" with exact center (x, y).
+- For single button/icon/account-avatar taps, use "TAP" with exact center (x, y).
 - For long press / press and hold, use "LONG_PRESS" with durationMs 600-1200.
 - For directional swipes / drag / game camera drags, use "SWIPE" from (x, y) to (x2, y2).
 - For 2-to-5 finger simultaneous actions (gaming combos, dual buttons), use "MULTI_TAP" or "MULTI_HOLD" with "points".
+- For switching accounts inside an active app (YouTube, Gmail, Chrome), tap the visible profile avatar or "Switch account" button directly.
 - If the target is clearly not visible on screen, return "action": "NONE" and explain briefly in "spoken".
 """
     }

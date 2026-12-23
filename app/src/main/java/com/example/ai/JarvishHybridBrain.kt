@@ -565,18 +565,37 @@ class JarvishHybridBrain(
         // Autonomous post-screen-share Account Navigation & Vision-Guided Multi-Touch / Gaming Gestures
         if (skillDepth == 0) {
             val lowerDevice = trimmed.lowercase(Locale.ROOT)
-            val accountNav = screenActionPipeline.tryOpenAccountSettings(lowerDevice)
-            if (accountNav != null) {
-                return@withContext finalizeResult(
-                    HybridBrainResult(
-                        replyText = accountNav.second,
-                        executedDeviceCommand = accountNav.first,
-                    ),
-                    recordTopic = "Account Navigation",
-                    recordIntent = BrainIntent.ACTION,
-                )
+            val isInAppAccountSwitch = (lowerDevice.contains("switch account") ||
+                lowerDevice.contains("account switch") ||
+                lowerDevice.contains("account badlo")) &&
+                (JarvishServiceBridge.isScreenSharing.value || JarvishServiceBridge.latestFrameJpeg.value != null)
+
+            if (!isInAppAccountSwitch) {
+                val accountNav = screenActionPipeline.tryOpenAccountSettings(lowerDevice)
+                if (accountNav != null) {
+                    return@withContext finalizeResult(
+                        HybridBrainResult(
+                            replyText = accountNav.second,
+                            executedDeviceCommand = accountNav.first,
+                        ),
+                        recordTopic = "Account Navigation",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
             }
-            if (screenActionPipeline.isVisionGestureCommand(lowerDevice)) {
+
+            if (isInAppAccountSwitch || screenActionPipeline.isVisionGestureCommand(lowerDevice)) {
+                if (!screenActionPipeline.isAccessibilityConnected()) {
+                    screenActionPipeline.promptAccessibilityIfMissing()
+                    return@withContext finalizeResult(
+                        HybridBrainResult(
+                            replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
+                            executedDeviceCommand = false,
+                        ),
+                        recordTopic = "Accessibility Permission",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
                 JarvishServiceBridge.publishDeviceAction(
                     id = "device_gesture",
                     title = trimmed.take(38),
@@ -586,7 +605,15 @@ class JarvishHybridBrain(
                 val frame = JarvishScreenCaptureService.captureFrameNow()
                     ?: JarvishServiceBridge.latestFrameJpeg.value
                 if (frame != null && geminiBrain.isFirebaseReady()) {
-                    val plan = geminiBrain.locateScreenAction(frame, trimmed)
+                    val visibleNodes = screenActionPipeline.readScreen(45)
+                    val dm = appContext.resources.displayMetrics
+                    val plan = geminiBrain.locateScreenAction(
+                        jpegBytes = frame,
+                        instruction = trimmed,
+                        accessibilityNodes = visibleNodes,
+                        screenWidthPx = dm.widthPixels,
+                        screenHeightPx = dm.heightPixels,
+                    )
                     if (plan != null) {
                         val (ok, msg) = screenActionPipeline.executeVisionGesture(plan, trimmed)
                         return@withContext finalizeResult(
@@ -967,6 +994,7 @@ class JarvishHybridBrain(
                         executedDeviceCommand = true,
                     )
                 } else {
+                    screenActionPipeline.promptAccessibilityIfMissing()
                     HybridBrainResult(
                         replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
                         executedDeviceCommand = false,
@@ -1001,6 +1029,13 @@ class JarvishHybridBrain(
             lowerCmd == "two finger tap" || lowerCmd == "2 finger tap" ||
                 lowerCmd == "3 finger tap" || lowerCmd == "multi touch tap" ||
                 lowerCmd == "multi touch" || lowerCmd == "touch chalao" -> {
+                if (!screenActionPipeline.isAccessibilityConnected()) {
+                    screenActionPipeline.promptAccessibilityIfMissing()
+                    return@withContext HybridBrainResult(
+                        replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
+                        executedDeviceCommand = false,
+                    )
+                }
                 val runResult = screenActionPipeline.runMultiTouch()
                 return@withContext HybridBrainResult(
                     replyText = runResult.message,
@@ -1199,6 +1234,7 @@ class JarvishHybridBrain(
         // (unless a rolling 6-turn follow-up like "aur" or "more" resolves it).
         val query = payload.ifBlank { trimmed }
         if (skillDepth == 0 && attachmentType == "screen" &&
+            isScreenReadRequest(query.lowercase(Locale.ROOT)) &&
             (screenContext?.hasContent == true || JarvishServiceBridge.latestFrameJpeg.value != null)
         ) {
             val snapshot = screenContext ?: captureActiveScreenContext()
@@ -1620,18 +1656,21 @@ class JarvishHybridBrain(
             )
         }
 
-        if (snapshot.frameJpegBytes != null) {
-            val kb = (snapshot.frameJpegBytes.size / 1024).coerceAtLeast(1)
-            val reply = if (preferHindi) {
-                "स्क्रीन का लाइव फ्रेम ($kb KB) कैप्चर हो गया है। टेक्स्ट पढ़ने के लिए Accessibility चालू करें।"
-            } else {
-                "Captured the live screen frame ($kb KB). Enable Screen Control Accessibility to read on-screen text directly."
-            }
-            return HybridBrainResult(
-                replyText = reply,
-                executedDeviceCommand = true,
-                isPlaceholderAi = false,
+        // No accessibility text or vision output available -> answer directly via Gemini (with Google Search grounding)
+        if (geminiBrain.isFirebaseReady() && userPrompt.isNotBlank()) {
+            val directRes = geminiBrain.generateReply(
+                userPrompt = userPrompt,
+                isVoiceMode = responseMode == ResponseMode.VOICE,
+                preferHindi = preferHindi,
             )
+            if (directRes is com.example.core.GeminiResult.Success) {
+                return HybridBrainResult(
+                    replyText = directRes.text,
+                    executedDeviceCommand = false,
+                    isPlaceholderAi = false,
+                    emotion = directRes.emotion,
+                )
+            }
         }
 
         return HybridBrainResult(

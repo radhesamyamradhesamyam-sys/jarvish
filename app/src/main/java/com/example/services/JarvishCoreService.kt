@@ -143,8 +143,8 @@ class JarvishCoreService : Service() {
 
     private fun ensureOverlayAliveIfPermitted() {
         val app = application as? JarvishApp ?: return
-        if (app.crashAndWakeGuard.hasOverlayPermission() && !JarvishServiceBridge.isOverlayVisible.value) {
-            JarvishFloatingOverlayService.start(this)
+        if (app.crashAndWakeGuard.hasOverlayPermission() && !com.example.floating.JarvishInstantOrbService.isRunning) {
+            com.example.floating.JarvishInstantOrbService.start(this)
         }
     }
 
@@ -165,19 +165,26 @@ class JarvishCoreService : Service() {
                     mainHandler.removeCallbacks(wakeRearmRunnable)
                     app.crashAndWakeGuard.stopWakeMonitor()
                     JarvishServiceBridge.setVoiceActive(true)
-                    JarvishServiceBridge.setVoiceAmplitude(0.35f)
+                    JarvishServiceBridge.setVoiceAmplitude(0.28f)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.28f
                 }
 
                 override fun onRmsLevelChanged(level: Float) {
-                    JarvishServiceBridge.setVoiceAmplitude(level)
+                    val clamped = level.coerceIn(0.10f, 1.0f)
+                    JarvishServiceBridge.setVoiceAmplitude(clamped)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = clamped
                 }
 
                 override fun onPartialTranscript(text: String) {
                     JarvishServiceBridge.setVoiceAmplitude(0.75f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.75f
                 }
 
                 override fun onFinalTranscript(text: String) {
                     JarvishServiceBridge.setVoiceAmplitude(0.18f)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "THINKING"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.22f
                     serviceScope.launch {
                         val lang = settings.getVoiceLanguage()
                         val sharingActive = JarvishServiceBridge.isScreenSharing.value
@@ -206,15 +213,20 @@ class JarvishCoreService : Service() {
                     mainHandler.removeCallbacks(wakeRearmRunnable)
                     app.crashAndWakeGuard.stopWakeMonitor()
                     JarvishServiceBridge.setVoiceActive(true)
-                    JarvishServiceBridge.setVoiceAmplitude(0.55f)
+                    JarvishServiceBridge.setVoiceAmplitude(0.58f)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "SPEAKING"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.58f
                 }
 
                 override fun onSpeakingFinished(utteranceId: String) {
-                    JarvishServiceBridge.setVoiceAmplitude(0f)
+                    JarvishServiceBridge.setVoiceAmplitude(0.10f)
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                 }
 
                 override fun onError(errorMessage: String?) {
                     JarvishServiceBridge.setVoiceActive(false)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     if (!JarvishServiceBridge.isScreenSharing.value) {
                         stopVoiceServiceOnly()
                     } else {
@@ -224,6 +236,8 @@ class JarvishCoreService : Service() {
 
                 override fun onIdle() {
                     JarvishServiceBridge.setVoiceActive(false)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     if (!JarvishServiceBridge.isScreenSharing.value) {
                         stopVoiceServiceOnly()
                     } else {
