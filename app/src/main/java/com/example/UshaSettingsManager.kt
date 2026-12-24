@@ -12,6 +12,16 @@ class UshaSettingsManager(context: Context) {
     private val prefs: SharedPreferences = context.applicationContext
         .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
+    init {
+        if (!prefs.getBoolean(KEY_VOICE_TUNED_V2, false)) {
+            prefs.edit()
+                .putFloat(KEY_VOICE_PITCH, DEFAULT_PITCH)
+                .putFloat(KEY_VOICE_SPEED, DEFAULT_SPEED)
+                .putBoolean(KEY_VOICE_TUNED_V2, true)
+                .apply()
+        }
+    }
+
     // 1. Language Setting (Hindi / English)
     fun setVoiceLanguage(langCode: String) {
         val normalized = if (langCode.startsWith("en")) "en-IN" else "hi-IN"
@@ -99,6 +109,14 @@ class UshaSettingsManager(context: Context) {
     fun isHandsFreeWakeEnabled(): Boolean =
         prefs.getBoolean(KEY_HANDS_FREE_WAKE, DEFAULT_HANDS_FREE_WAKE)
 
+    // 8. Advance Mode (full-capacity cloud AI + live search grounding)
+    fun setAdvanceModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ADVANCE_MODE, enabled).apply()
+    }
+
+    fun isAdvanceModeEnabled(): Boolean =
+        prefs.getBoolean(KEY_ADVANCE_MODE, DEFAULT_ADVANCE_MODE)
+
     companion object {
         private const val PREF_NAME = "1usha_pro_settings"
         private const val KEY_LANGUAGE = "voice_language"          // "hi-IN" or "en-IN"
@@ -112,14 +130,17 @@ class UshaSettingsManager(context: Context) {
         private const val KEY_FACTORY_URL = "app_factory_url"
         private const val KEY_HUD_DARK_MODE = "hud_dark_mode"
         private const val KEY_HANDS_FREE_WAKE = "hands_free_wake"
+        private const val KEY_ADVANCE_MODE = "advance_mode_enabled"
+        private const val KEY_VOICE_TUNED_V2 = "voice_tuned_v2_done"
 
         const val DEFAULT_LANGUAGE = "hi-IN"
         const val DEFAULT_AUTO_LISTEN = true
-        const val DEFAULT_PITCH = 0.78f
-        const val DEFAULT_SPEED = 0.92f
+        const val DEFAULT_PITCH = 0.80f
+        const val DEFAULT_SPEED = 1.03f
         const val DEFAULT_SPEAK_IN_TEXT_MODE = false
         const val DEFAULT_HUD_DARK_MODE = false
         const val DEFAULT_HANDS_FREE_WAKE = true
+        const val DEFAULT_ADVANCE_MODE = true
 
         const val MIN_PITCH = 0.7f
         const val MAX_PITCH = 1.3f

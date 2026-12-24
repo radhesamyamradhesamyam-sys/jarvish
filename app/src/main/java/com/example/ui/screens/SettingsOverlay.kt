@@ -352,6 +352,23 @@ fun SettingsOverlay(
                     }
                 }
 
+                // d) Neural Decision Mesh & n8n Node Workflows
+                val jarvishApp = remember(context) { context.applicationContext as? com.example.JarvishApp }
+                if (jarvishApp != null) {
+                    NeuralWorkflowSection(
+                        neuralMesh = jarvishApp.neuralMesh,
+                        n8nEngine = jarvishApp.n8nEngine,
+                    )
+                    MicroServerApiCard(
+                        microCluster = jarvishApp.microCluster,
+                        localApiServer = jarvishApp.localApiServer,
+                    )
+                    BotIdCard(
+                        botIdManager = jarvishApp.botIdManager,
+                        knowledgeBase = jarvishApp.knowledgeBase,
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
             }
         }

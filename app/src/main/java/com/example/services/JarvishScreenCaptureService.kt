@@ -49,6 +49,7 @@ class JarvishScreenCaptureService : Service() {
     private var captureWidth = 720
     private var captureHeight = 1280
     private var captureDensity = DisplayMetrics.DENSITY_HIGH
+    private val readerLock = Any()
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
@@ -110,7 +111,12 @@ class JarvishScreenCaptureService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         runCatching {
+            val oldW = captureWidth
+            val oldH = captureHeight
             computeScaledScreenSize()
+            if ((captureWidth != oldW || captureHeight != oldH) && virtualDisplay != null) {
+                rebuildReaderAndResizeVirtualDisplay()
+            }
             Log.i(TAG, "Display configuration updated (${captureWidth}x${captureHeight})")
         }.onFailure { err ->
             Log.w(TAG, "Unable to update capture dimensions on rotation", err)
@@ -118,24 +124,40 @@ class JarvishScreenCaptureService : Service() {
     }
 
     private fun startForegroundCompliant(): Boolean {
-        return try {
-            val notification = buildNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val hasMic = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.RECORD_AUDIO,
-                ) == PackageManager.PERMISSION_GRANTED
-
-                val serviceTypes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                }
-                startForeground(NOTIFICATION_ID, notification, serviceTypes)
-            } else {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return runCatching {
                 startForeground(NOTIFICATION_ID, notification)
-            }
+                true
+            }.onFailure { Log.e(TAG, "Unable to enter foreground", it) }.getOrDefault(false)
+        }
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMic) {
+            val combinedOk = runCatching {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Combined mediaProjection|microphone FGS rejected; falling back to mediaProjection only", err)
+            }.getOrDefault(false)
+            if (combinedOk) return true
+        }
+
+        // Critical fallback: never kill Screen Share if Android blocks the microphone FGS flag during transition.
+        return try {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+            )
             true
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to enter foreground for screen share", t)
@@ -164,26 +186,10 @@ class JarvishScreenCaptureService : Service() {
             mediaProjection = projection
             projection.registerCallback(projectionCallback, captureHandler)
 
-            val reader = ImageReader.newInstance(
-                captureWidth,
-                captureHeight,
-                PixelFormat.RGBA_8888,
-                2,
-            )
-            imageReader = reader
-
-            reader.setOnImageAvailableListener({ ir ->
-                val now = System.currentTimeMillis()
-                val lastTs = JarvishServiceBridge.lastFrameTimestamp.value
-                if (now - lastTs >= MIN_FRAME_INTERVAL_MS) {
-                    extractJpegFromReader(ir, JPEG_QUALITY)?.let { bytes ->
-                        JarvishServiceBridge.publishFrame(bytes)
-                    }
-                } else {
-                    // Drain buffer quickly so VirtualDisplay stays fresh
-                    runCatching { ir.acquireLatestImage()?.close() }
-                }
-            }, captureHandler)
+            val reader = createConfiguredImageReader()
+            synchronized(readerLock) {
+                imageReader = reader
+            }
 
             virtualDisplay = projection.createVirtualDisplay(
                 "JarvishScreenCapture",
@@ -197,11 +203,57 @@ class JarvishScreenCaptureService : Service() {
             )
 
             activeInstance = this
+            // Clear any stale bytes from a previous sharing session before publishing fresh frames
+            JarvishServiceBridge.setScreenSharing(false)
             JarvishServiceBridge.setScreenSharing(true)
             Log.i(TAG, "Screen capture started (${captureWidth}x${captureHeight})")
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to start MediaProjection capture", t)
             stopCaptureAndSelf()
+        }
+    }
+
+    private fun createConfiguredImageReader(): ImageReader {
+        val reader = ImageReader.newInstance(
+            captureWidth,
+            captureHeight,
+            PixelFormat.RGBA_8888,
+            2,
+        )
+        reader.setOnImageAvailableListener({ ir ->
+            val now = System.currentTimeMillis()
+            val lastTs = JarvishServiceBridge.lastFrameTimestamp.value
+            if (lastTs == 0L || now - lastTs >= MIN_FRAME_INTERVAL_MS) {
+                extractJpegFromReader(ir, JPEG_QUALITY)?.let { bytes ->
+                    JarvishServiceBridge.publishFrame(bytes)
+                }
+            } else {
+                // Drain buffer quickly so VirtualDisplay stays fresh without blocking
+                synchronized(readerLock) {
+                    runCatching { ir.acquireLatestImage()?.close() }
+                }
+            }
+        }, captureHandler)
+        return reader
+    }
+
+    private fun rebuildReaderAndResizeVirtualDisplay() {
+        val vd = virtualDisplay ?: return
+        val newReader = createConfiguredImageReader()
+        val oldReader: ImageReader?
+        synchronized(readerLock) {
+            oldReader = imageReader
+            imageReader = newReader
+        }
+        runCatching {
+            vd.setSurface(newReader.surface)
+            vd.resize(captureWidth, captureHeight, captureDensity)
+        }.onFailure { err ->
+            Log.w(TAG, "VirtualDisplay resize failed", err)
+        }
+        synchronized(readerLock) {
+            runCatching { oldReader?.setOnImageAvailableListener(null, null) }
+            runCatching { oldReader?.close() }
         }
     }
 
@@ -227,24 +279,45 @@ class JarvishScreenCaptureService : Service() {
         // Ensure even dimensions for hardware encoders / virtual display stability
         if (captureWidth % 2 != 0) captureWidth -= 1
         if (captureHeight % 2 != 0) captureHeight -= 1
-        captureDensity = dpi
+        // Scale DPI proportionally so the entire display fits cleanly with zero cropping
+        captureDensity = (dpi * scale).roundToInt().coerceAtLeast(120)
     }
 
-    fun captureLatestFrameJpeg(quality: Int = JPEG_QUALITY): ByteArray? {
-        val reader = imageReader ?: return JarvishServiceBridge.latestFrameJpeg.value
+    fun captureLatestFrameJpeg(quality: Int = JPEG_QUALITY, waitMs: Long = 0L): ByteArray? {
+        val reader = synchronized(readerLock) { imageReader }
+            ?: return JarvishServiceBridge.latestFrameJpeg.value
         val fresh = extractJpegFromReader(reader, quality)
         if (fresh != null) {
             JarvishServiceBridge.publishFrame(fresh)
             return fresh
         }
+        val cached = JarvishServiceBridge.latestFrameJpeg.value
+        if (cached != null || waitMs <= 0L || android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return cached
+        }
+
+        // Brief non-blocking wait when called immediately after Screen Share starts or rotates
+        val deadline = System.currentTimeMillis() + waitMs.coerceAtMost(800L)
+        while (System.currentTimeMillis() < deadline) {
+            JarvishServiceBridge.latestFrameJpeg.value?.let { return it }
+            val retryReader = synchronized(readerLock) { imageReader } ?: break
+            extractJpegFromReader(retryReader, quality)?.let { bytes ->
+                JarvishServiceBridge.publishFrame(bytes)
+                return bytes
+            }
+            runCatching { Thread.sleep(45L) }
+        }
         return JarvishServiceBridge.latestFrameJpeg.value
     }
 
     private fun extractJpegFromReader(reader: ImageReader, quality: Int): ByteArray? {
-        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return null
+        val image = synchronized(readerLock) {
+            runCatching { reader.acquireLatestImage() }.getOrNull()
+        } ?: return null
         return try {
             val plane = image.planes.firstOrNull() ?: return null
             val buffer = plane.buffer
+            buffer.rewind()
             val pixelStride = plane.pixelStride
             val rowStride = plane.rowStride
             if (pixelStride <= 0 || image.width <= 0 || image.height <= 0) return null
@@ -268,7 +341,7 @@ class JarvishScreenCaptureService : Service() {
 
             try {
                 val output = ByteArrayOutputStream()
-                cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(40, 95), output)
+                cropped.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(45, 95), output)
                 output.toByteArray()
             } finally {
                 if (!cropped.isRecycled) cropped.recycle()
@@ -336,9 +409,11 @@ class JarvishScreenCaptureService : Service() {
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null
 
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { imageReader?.close() }
-        imageReader = null
+        synchronized(readerLock) {
+            runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+            runCatching { imageReader?.close() }
+            imageReader = null
+        }
 
         mediaProjection?.let { proj ->
             runCatching { proj.unregisterCallback(projectionCallback) }
@@ -374,9 +449,9 @@ class JarvishScreenCaptureService : Service() {
         private const val TAG = "JarvishScreenCapture"
         private const val CHANNEL_ID = "jarvish_screen_share_channel"
         private const val NOTIFICATION_ID = 3001
-        private const val MAX_CAPTURE_WIDTH = 1080
-        private const val JPEG_QUALITY = 72
-        private const val MIN_FRAME_INTERVAL_MS = 1200L
+        private const val MAX_CAPTURE_WIDTH = 960
+        private const val JPEG_QUALITY = 76
+        private const val MIN_FRAME_INTERVAL_MS = 850L
 
         const val ACTION_START = "com.example.action.SCREEN_CAPTURE_START"
         const val ACTION_STOP = "com.example.action.SCREEN_CAPTURE_STOP"
@@ -387,8 +462,8 @@ class JarvishScreenCaptureService : Service() {
         @Volatile
         private var activeInstance: JarvishScreenCaptureService? = null
 
-        fun captureFrameNow(quality: Int = JPEG_QUALITY): ByteArray? =
-            activeInstance?.captureLatestFrameJpeg(quality) ?: JarvishServiceBridge.latestFrameJpeg.value
+        fun captureFrameNow(quality: Int = JPEG_QUALITY, waitMs: Long = 0L): ByteArray? =
+            activeInstance?.captureLatestFrameJpeg(quality, waitMs) ?: JarvishServiceBridge.latestFrameJpeg.value
 
         fun start(context: Context, resultCode: Int, data: Intent) {
             val intent = Intent(context, JarvishScreenCaptureService::class.java).apply {

@@ -18,6 +18,13 @@ object JarvishServiceBridge {
     private val _isMicMuted = MutableStateFlow(false)
     val isMicMuted: StateFlow<Boolean> = _isMicMuted.asStateFlow()
 
+    private val _overlayPassThrough = MutableStateFlow(false)
+    val overlayPassThrough: StateFlow<Boolean> = _overlayPassThrough.asStateFlow()
+
+    fun setOverlayPassThrough(enabled: Boolean) {
+        _overlayPassThrough.value = enabled
+    }
+
     private val _latestFrameJpeg = MutableStateFlow<ByteArray?>(null)
     val latestFrameJpeg: StateFlow<ByteArray?> = _latestFrameJpeg.asStateFlow()
 
@@ -53,6 +60,13 @@ object JarvishServiceBridge {
         _isAppInForeground.value = inForeground
     }
 
+    private val _isAdvanceModeEnabled = MutableStateFlow(true)
+    val isAdvanceModeEnabled: StateFlow<Boolean> = _isAdvanceModeEnabled.asStateFlow()
+
+    fun setAdvanceModeEnabled(enabled: Boolean) {
+        _isAdvanceModeEnabled.value = enabled
+    }
+
     var onMuteToggleRequested: ((Boolean) -> Unit)? = null
     var onStopScreenShareRequested: (() -> Unit)? = null
     var onVoiceAskRequested: (() -> Unit)? = null
@@ -61,6 +75,7 @@ object JarvishServiceBridge {
     var onThemeChangeRequested: ((darkMode: Boolean?) -> Unit)? = null
     var onClearChatsRequested: (() -> Unit)? = null
     var onVoiceTuningRequested: ((pitch: Float?, speed: Float?, languageTag: String?) -> Unit)? = null
+    var onAdvanceModeChangeRequested: ((enabled: Boolean) -> Unit)? = null
 
     fun setRequestedBrightness(level: Float) {
         _requestedBrightness.value = level.coerceIn(0.05f, 1.0f)

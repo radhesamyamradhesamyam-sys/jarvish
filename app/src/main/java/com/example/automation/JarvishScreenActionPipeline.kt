@@ -63,10 +63,76 @@ class JarvishScreenActionPipeline(
         launched
     }
 
+    fun isInsideExternalApp(): Boolean = safeCall("isInsideExternalApp") {
+        JarvishAccessibilityService.instance?.isInsideExternalApp(appContext.packageName)
+    } ?: false
+
+    fun isExplicitDeviceSettingsCommand(lower: String): Boolean {
+        val clean = lower.trim()
+        return EXPLICIT_DEVICE_SETTINGS_REGEX.containsMatchIn(clean)
+    }
+
+    fun isInAppSettingsCommand(lower: String): Boolean {
+        val clean = lower.trim()
+        return !isExplicitDeviceSettingsCommand(clean) &&
+            IN_APP_SETTINGS_REGEX.containsMatchIn(clean)
+    }
+
     fun isVisionGestureCommand(lower: String): Boolean {
         val clean = lower.trim()
         if (clean.isEmpty()) return false
-        return VISION_GESTURE_REGEX.containsMatchIn(clean)
+        return VISION_GESTURE_REGEX.containsMatchIn(clean) ||
+            DEVANAGARI_TAP_KEYWORDS.any { clean.contains(it) } ||
+            IN_APP_TARGET_KEYWORDS.any { clean.contains(it) }
+    }
+
+    fun getInteractiveScreenMap(maxItems: Int = 45): String = safeCall("getInteractiveScreenMap") {
+        JarvishAccessibilityService.instance?.formatInteractiveScreenMap(maxItems)
+    }.orEmpty()
+
+    /**
+     * Attempts a 0ms human-like click on a visible UI element matching [raw] (with Hindi/Hinglish/English synonyms)
+     * across all active windows (main app + dialogs + bottom sheets + menus).
+     * Returns `(true, confirmation)` if tapped, or `null` if no direct node matched (caller can fall back to Gemini Vision).
+     */
+    fun tryClickVisibleElement(raw: String, preferHindi: Boolean = true): Pair<Boolean, String>? {
+        val service = JarvishAccessibilityService.instance ?: return null
+        val target = extractClickTargetLabel(raw)
+        if (target.isBlank()) return null
+
+        val matchedLabel = safeCall("clickNodeAndGetLabel") {
+            service.clickNodeAndGetLabel(target)
+        } ?: return null
+
+        JarvishServiceBridge.publishDeviceAction(
+            id = "device_gesture",
+            title = matchedLabel.take(38),
+            stage = "Tapped $matchedLabel",
+            progressPercent = 100,
+            isCompleted = true,
+        )
+        val reply = if (preferHindi) {
+            "Ji Sir, '$matchedLabel' par tap kar diya."
+        } else {
+            "Tapped '$matchedLabel', Sir."
+        }
+        return true to reply
+    }
+
+    fun extractClickTargetLabel(raw: String): String {
+        var cleaned = raw.trim().trimEnd('?', '.', '!', '।')
+        val lower = cleaned.lowercase(java.util.Locale.ROOT)
+        // Explicit visual/positional descriptions must go straight to Gemini Vision (don't guess text!)
+        if (VISUAL_ONLY_HINTS.any { lower.contains(it) }) return ""
+
+        // Strip common leading action verbs
+        val prefixStripped = cleaned.replace(LEADING_ACTION_VERB_REGEX, "").trim()
+        cleaned = prefixStripped.ifBlank { cleaned }
+
+        // Strip common trailing action verbs (English, Hinglish, Devanagari)
+        cleaned = cleaned.replace(TRAILING_ACTION_VERB_REGEX, "").trim()
+        cleaned = cleaned.replace(Regex("\\s+(?:button|icon|tab|option|par|pe|ko|बटन|आइकन|टैब|ऑप्शन|पर|को)$", RegexOption.IGNORE_CASE), "").trim()
+        return cleaned.trim('"', '\'').take(48)
     }
 
     fun tryOpenAccountSettings(lower: String): Pair<Boolean, String>? {
@@ -376,7 +442,48 @@ class JarvishScreenActionPipeline(
     companion object {
         private const val TAG = "JarvishScreenPipeline"
         private val VISION_GESTURE_REGEX = Regex(
-            "\\b(tap\\s+on|click\\s+on|press\\s+on|tap\\s+|click\\s+|dabao|daba\\s+do|par\\s+click|par\\s+tap|yahan\\s+tap|long\\s+press|press\\s+and\\s+hold|hold\\s+on|swipe\\s+(?:left|right|up|down)|drag\\s+from|two\\s+finger|2\\s+finger|multi[-\\s]?tap|multi[-\\s]?hold|game\\s+control)\\b",
+            "(tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|select\\s+|choose\\s+|hit\\s+|\\btap\\s+|\\bclick\\s+|dabao|daba\\s+do|daba\\s+de|chhuo|par\\s+click|pe\\s+click|par\\s+tap|pe\\s+tap|par\\s+dabao|pe\\s+dabao|yahan\\s+tap|yahan\\s+click|long\\s+press|press\\s+and\\s+hold|hold\\s+on|swipe\\s+(?:left|right|up|down)|drag\\s+from|two\\s+finger|2\\s+finger|multi[-\\s]?tap|multi[-\\s]?hold|game\\s+control|first\\s+video|second\\s+video|pehle\\s+video|pehla\\s+video|dusra\\s+video|teesra\\s+video)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DEVANAGARI_TAP_KEYWORDS = listOf(
+            "टैप", "क्लिक", "दबाओ", "दबा दो", "छुओ", "पर क्लिक", "पर टैप", "पर दबा",
+            "प्रोफाइल", "प्रोफ़ाइल", "सेटिंग", "सेटिंग्स", "सर्च", "नोटिफिकेशन", "घंटी",
+            "मेनू", "लाइक", "शेयर", "कमेंट", "सब्सक्राइब", "ऑर्डर", "शॉर्ट्स", "पहला वीडियो", "दूसरा वीडियो",
+        )
+        private val IN_APP_TARGET_KEYWORDS = listOf(
+            "profile kholo", "open profile", "my profile", "you tab", "account kholo",
+            "open account", "channel kholo", "open channel", "setting kholo", "settings kholo",
+            "open setting", "open settings", "search kholo", "open search", "notification kholo",
+            "notifications kholo", "open notification", "open notifications", "bell icon",
+            "gear icon", "three dot", "3 dot", "menu kholo", "open menu", "more options",
+            "order now", "buy now", "skip ad", "shorts kholo", "reels kholo",
+            "subscriptions kholo", "comment kholo", "comments kholo", "like karo",
+            "subscribe karo", "share karo", "download karo", "play karo", "pause karo",
+        )
+        private val EXPLICIT_DEVICE_SETTINGS_REGEX = Regex(
+            "(phone|mobile|device|android|system|wifi|wi-fi|bluetooth|display|sound|battery)\\s+settings?|फोन\\s+सेटिंग|मोबाइल\\s+सेटिंग|डिवाइस\\s+सेटिंग|वाई-?फाई\\s+सेटिंग|ब्लूटूथ\\s+सेटिंग",
+            RegexOption.IGNORE_CASE,
+        )
+        private val IN_APP_SETTINGS_REGEX = Regex(
+            "(^|\\s)(settings?|सेटिंग्स?)(\\s|$)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val VISUAL_ONLY_HINTS = listOf(
+            "first video", "second video", "third video", "pehla video", "pehle video",
+            "dusra video", "teesra video", "पहला वीडियो", "दूसरा वीडियो",
+            "red button", "blue button", "purple button", "green button", "yellow button",
+            "laal button", "neela button", "hara button", "peela button",
+            "top right", "top left", "bottom right", "bottom left",
+            "right corner", "left corner", "upar right", "niche right", "neeche right",
+            "swipe ", "drag ", "long press", "hold on", "two finger", "2 finger", "multi",
+            "game control", "gear icon", "three dot", "3 dot", "bell icon",
+        )
+        private val LEADING_ACTION_VERB_REGEX = Regex(
+            "^(?:please\\s+|jarvis\\s+|jarvish\\s+)?(?:tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|open\\s+|tap\\s+|click\\s+|press\\s+|select\\s+|choose\\s+|hit\\s+|kholo\\s+|dabao\\s+|क्लिक\\s+|टैप\\s+)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val TRAILING_ACTION_VERB_REGEX = Regex(
+            "\\s+(?:par\\s+click\\s+karo|pe\\s+click\\s+karo|par\\s+tap\\s+karo|pe\\s+tap\\s+karo|par\\s+dabao|pe\\s+dabao|par\\s+daba\\s+do|pe\\s+daba\\s+do|click\\s+karo|tap\\s+karo|daba\\s+do|daba\\s+de|dabao|chhuo|khol\\s+do|khol\\s+de|kholiye|kholo|karo|chalao|open\\s+karo|पर\\s+क्लिक\\s+करो|पर\\s+टैप\\s+करो|पर\\s+दबाओ|पर\\s+दबा\\s+दो|क्लिक\\s+करो|टैप\\s+करो|दबा\\s+दो|दबाओ|खोल\\s+दो|खोलिए|खोलो|चलाओ|करो)$",
             RegexOption.IGNORE_CASE,
         )
         private val ACCOUNT_NAV_REGEX = Regex(

@@ -21,6 +21,12 @@ import android.widget.TextView
 import android.widget.Toast
 import com.example.R
 import com.example.UshaSystemPermissions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -55,6 +61,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
     private var stripParams: WindowManager.LayoutParams? = null
     private var loopButton: TextView? = null
     private var isConfigListenerRegistered = false
+    private val mapperScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var passThroughJob: Job? = null
 
     private val configCallbacks = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) {
@@ -200,11 +208,40 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
 
         registerConfigCallbacks()
+        startPassThroughObserver()
 
         // Load previously saved coordinates or start with 2 default draggable points
         if (!loadSavedPoints()) {
             addTouchPoint(dp(110), dp(420))
             addTouchPoint(dp(250), dp(420))
+        }
+    }
+
+    private fun startPassThroughObserver() {
+        passThroughJob?.cancel()
+        passThroughJob = mapperScope.launch {
+            JarvishServiceBridge.overlayPassThrough.collectLatest { passThrough ->
+                applyMarkersPassThrough(passThrough)
+            }
+        }
+    }
+
+    private fun applyMarkersPassThrough(passThrough: Boolean) {
+        val views = synchronized(markerViews) { markerViews.toList() }
+        val paramsList = synchronized(markerParams) { markerParams.toList() }
+        for (i in views.indices) {
+            val view = views[i]
+            val lp = paramsList.getOrNull(i) ?: continue
+            val hasFlag = (lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+            if (passThrough && !hasFlag) {
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                view.alpha = 0.45f
+                runCatching { windowManager.updateViewLayout(view, lp) }
+            } else if (!passThrough && hasFlag) {
+                lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                view.alpha = 1.0f
+                runCatching { windowManager.updateViewLayout(view, lp) }
+            }
         }
     }
 
@@ -381,7 +418,18 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
 
         val halfPx = dp(MARKER_SIZE_DP) / 2
         val coords: Array<FloatArray> = resolveTargetCoordinates(halfPx)
+        // Immediately make markers touch-transparent BEFORE dispatch so the app underneath receives every tap
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyMarkersPassThrough(true)
+        } else {
+            mainHandler.post { applyMarkersPassThrough(true) }
+        }
         val ok = service.performMultiTouch(coords, durationMs)
+        if (!ok) {
+            mainHandler.post { applyMarkersPassThrough(false) }
+        } else {
+            mainHandler.postDelayed({ applyMarkersPassThrough(false) }, durationMs.coerceAtLeast(60L) + 180L)
+        }
         return if (ok) {
             MultiTouchRunResult(
                 executed = true,
@@ -463,13 +511,11 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
     }
 
     private fun resolveTargetCoordinates(halfPx: Int): Array<FloatArray> {
-        if (markerParams.isNotEmpty()) {
-            return Array(markerParams.size) { i ->
-                floatArrayOf(
-                    (markerParams[i].x + halfPx).toFloat(),
-                    (markerParams[i].y + halfPx).toFloat(),
-                )
-            }
+        val liveSnapshot = synchronized(markerParams) {
+            markerParams.map { lp -> floatArrayOf((lp.x + halfPx).toFloat(), (lp.y + halfPx).toFloat()) }
+        }
+        if (liveSnapshot.isNotEmpty()) {
+            return liveSnapshot.toTypedArray()
         }
 
         val (w, h) = currentScreenBounds()
@@ -561,6 +607,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             return
         }
         unregisterConfigCallbacks()
+        passThroughJob?.cancel()
+        passThroughJob = null
         if (!isMapperVisible) return
         isMapperVisible = false
 

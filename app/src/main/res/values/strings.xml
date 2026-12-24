@@ -294,7 +294,6 @@
     <string name="mood_caring">CARING</string>
     <string name="mood_excited">EXCITED</string>
     <string name="mood_serious">SERIOUS</string>
-    <string name="ai_status_ready">Advance Mode</string>
 
     <!-- Autonomous App-Factory Card -->
     <string name="settings_factory_section">Autonomous App-Factory</string>

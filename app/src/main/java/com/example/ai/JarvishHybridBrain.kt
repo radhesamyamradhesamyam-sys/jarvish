@@ -103,6 +103,15 @@ class JarvishHybridBrain(
             biometricVault = biometricVault,
         ),
     private val enterpriseMemoryHub: com.example.brain.JarvishEnterpriseMemoryHub? = null,
+    private val localBrain: JarvishLocalBrain = JarvishLocalBrain(context, settingsManager ?: UshaSettingsManager(context)),
+    private val dataEngine: JarvishDataEngine = JarvishDataEngine(context),
+    private val backgroundProjectWorker: com.example.automation.JarvishBackgroundProjectWorker? = null,
+    private val autonomousWorkflowRunner: com.example.automation.JarvishAutonomousWorkflowRunner? = null,
+    private val neuralMesh: com.example.neural.JarvishNeuralMesh? = null,
+    private val n8nEngine: com.example.neural.JarvishN8nWorkflowEngine? = null,
+    private val microCluster: com.example.server.JarvishMicroCluster? = null,
+    private val localApiServer: com.example.server.JarvishLocalApiServer? = null,
+    private val botIdManager: com.example.bot.JarvishBotIdManager? = null,
 ) {
     private val appContext = context.applicationContext
 
@@ -513,6 +522,28 @@ class JarvishHybridBrain(
                     )
                 }
                 appFactoryClient.isBuildAppCommand(lowerPc) -> {
+                    val hasRemoteServer = !appFactoryClient.getConfiguredBaseUrl().isNullOrBlank()
+                    val wantsBgOnly = lowerPc.contains("background") || lowerPc.contains("peeche") || lowerPc.contains("tab 2")
+                    if ((!hasRemoteServer || wantsBgOnly) && backgroundProjectWorker != null) {
+                        val started = backgroundProjectWorker.startBackgroundProject(
+                            rawPrompt = trimmed,
+                            kind = com.example.automation.JarvishBackgroundProjectWorker.KIND_APP_DEV,
+                            preferHindi = preferHindi,
+                        )
+                        neuralMesh?.recordOutcome(com.example.neural.NeuronId.BACKGROUND_TAB2, "Tab2:app", true)
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = if (preferHindi) {
+                                    "Ji Sir, Tab 2 (background) mein '${started.title}' ka app project start kar diya hai. Aap phone par kuch bhi chala sakte hain — kaam poora hone par notification aa jayega."
+                                } else {
+                                    "Started '${started.title}' in Tab 2 background mode, Sir. Keep using your phone freely — I'll notify you when done."
+                                },
+                                executedDeviceCommand = true,
+                            ),
+                            recordTopic = "Tab 2 App Project",
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
                     val parsed = appFactoryClient.parseBuildRequest(trimmed)
                     val reply = if (parsed != null) {
                         val (appName, desc, platform) = parsed
@@ -530,14 +561,42 @@ class JarvishHybridBrain(
                     )
                 }
                 appFactoryClient.isStatusCommand(lowerPc) -> {
+                    val bgSummary = backgroundProjectWorker?.formatStatusSummary(preferHindi)
                     val status = appFactoryClient.checkAppBuildStatus(appFactoryClient.extractJobId(trimmed))
+                    val merged = if (!bgSummary.isNullOrBlank() && appFactoryClient.getConfiguredBaseUrl().isNullOrBlank()) {
+                        bgSummary
+                    } else {
+                        status.message
+                    }
                     return@withContext finalizeResult(
-                        HybridBrainResult(replyText = status.message, executedDeviceCommand = status.success),
+                        HybridBrainResult(replyText = merged, executedDeviceCommand = true),
                         recordTopic = "App Factory",
                         recordIntent = BrainIntent.ACTION,
                     )
                 }
                 appFactoryClient.isCartoonStudioCommand(lowerPc) -> {
+                    val hasRemoteServer = !appFactoryClient.getConfiguredBaseUrl().isNullOrBlank()
+                    val wantsBgOnly = lowerPc.contains("background") || lowerPc.contains("peeche") || lowerPc.contains("tab 2")
+                    if ((!hasRemoteServer || wantsBgOnly) && backgroundProjectWorker != null) {
+                        val started = backgroundProjectWorker.startBackgroundProject(
+                            rawPrompt = trimmed,
+                            kind = com.example.automation.JarvishBackgroundProjectWorker.KIND_CARTOON,
+                            preferHindi = preferHindi,
+                        )
+                        neuralMesh?.recordOutcome(com.example.neural.NeuronId.BACKGROUND_TAB2, "Tab2:cartoon", true)
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = if (preferHindi) {
+                                    "Ji Sir, Tab 2 (background) mein cartoon project '${started.title}' shuru kar diya hai — script, scenes aur animation guide save ho rahi hain. Aap doosra app aaram se chala sakte hain."
+                                } else {
+                                    "Started cartoon project '${started.title}' in Tab 2 background mode, Sir. Script, scenes, and app steps are being saved while you use your phone."
+                                },
+                                executedDeviceCommand = true,
+                            ),
+                            recordTopic = "Tab 2 Cartoon Studio",
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
                     val parsed = appFactoryClient.parseCartoonRequest(trimmed)
                     val reply = if (parsed != null) {
                         val (title, storyIdea, style) = parsed
@@ -559,18 +618,237 @@ class JarvishHybridBrain(
                         recordIntent = BrainIntent.ACTION,
                     )
                 }
+                // Explicit Tab 2 / background project trigger for any general prompt
+                (lowerPc.contains("tab 2") || lowerPc.contains("background mein") || lowerPc.contains("peeche kaam")) &&
+                    backgroundProjectWorker != null -> {
+                    val isStatusQuery = lowerPc.contains("status") || lowerPc.contains("kya hua") || lowerPc.contains("dikhao") || lowerPc.contains("check")
+                    val replyText = if (isStatusQuery) {
+                        backgroundProjectWorker.formatStatusSummary(preferHindi)
+                    } else {
+                        val started = backgroundProjectWorker.startBackgroundProject(
+                            rawPrompt = trimmed,
+                            preferHindi = preferHindi,
+                        )
+                        if (preferHindi) {
+                            "Ji Sir, '${started.title}' Tab 2 background mein chalu hai. Screen lock hone ya doosra app chalane par bhi kaam jaari rahega."
+                        } else {
+                            "Started '${started.title}' in Tab 2 background mode, Sir. It continues even when you switch apps or lock your screen."
+                        }
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = replyText, executedDeviceCommand = true),
+                        recordTopic = "Tab 2 Background Worker",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                // Slide / SLATYED exit & app-drawer navigation commands
+                com.example.automation.JarvishAutonomousWorkflowRunner.isSlideOrSwitchCommand(lowerPc) -> {
+                    val svc = JarvishAccessibilityService.instance
+                    if (svc == null) {
+                        screenActionPipeline.promptAccessibilityIfMissing()
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
+                                executedDeviceCommand = false,
+                            ),
+                            recordTopic = "Slide Navigation",
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
+                    val ok = when {
+                        lowerPc.contains("app cut") || lowerPc.contains("app kat") || lowerPc.contains("app drawer") ->
+                            svc.exitCurrentAppAndSlideDrawer(openDrawer = true)
+                        lowerPc.contains("recents") -> svc.slideDirection("recents")
+                        lowerPc.contains("left") || lowerPc.contains("baye") -> svc.slideDirection("left")
+                        lowerPc.contains("right") || lowerPc.contains("daye") -> svc.slideDirection("right")
+                        lowerPc.contains("down") || lowerPc.contains("niche") -> svc.slideDirection("down")
+                        else -> svc.slideDirection("drawer")
+                    }
+                    val reply = if (ok) {
+                        if (preferHindi) "Ji Sir, slide karke screen switch kar di hai." else "Done, Sir — slid the screen."
+                    } else {
+                        if (preferHindi) "Sir, abhi slide action complete nahi ho paya." else "Couldn't complete the slide gesture right now, Sir."
+                    }
+                    neuralMesh?.recordOutcome(com.example.neural.NeuronId.GESTURE, "slide", ok)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = ok),
+                        recordTopic = "Slide Navigation",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                // Neural Mesh & n8n Node Workflow voice commands
+                (lowerPc.contains("neuron status") || lowerPc.contains("neural status") || lowerPc == "neurons" || lowerPc.contains("neurons status") || lowerPc.contains("neuron dikhao")) &&
+                    neuralMesh != null -> {
+                    val reply = neuralMesh.formatStatusSummary(preferHindi)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Neural Mesh",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("n8n status") || lowerPc.contains("workflow dikhao") || lowerPc == "workflows" || lowerPc.contains("n8n workflows") || lowerPc == "n8n") &&
+                    n8nEngine != null -> {
+                    val reply = n8nEngine.formatWorkflowsSummary(preferHindi)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "n8n Workflows",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("server status") || lowerPc.contains("cluster status") || lowerPc.contains("micro server") || lowerPc.contains("api status")) &&
+                    (microCluster != null || localApiServer != null) -> {
+                    val parts = buildList {
+                        microCluster?.let { add(it.formatStatusSummary(preferHindi)) }
+                        localApiServer?.status?.value?.let { st ->
+                            if (preferHindi) {
+                                val stateTxt = if (st.isRunning) "running hai" else "paused hai"
+                                add("Local API (${st.baseUrl}) $stateTxt aur ${st.requestsServed} requests serve hui hain.")
+                            } else {
+                                val stateTxt = if (st.isRunning) "is running" else "is paused"
+                                add("Local API (${st.baseUrl}) $stateTxt with ${st.requestsServed} requests served.")
+                            }
+                        }
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = parts.joinToString(" "), executedDeviceCommand = true),
+                        recordTopic = "Micro-Server & API",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("api key") || lowerPc.contains("mera api")) && localApiServer != null -> {
+                    val st = localApiServer.status.value
+                    val reply = if (preferHindi) {
+                        "Sir, aapka local loopback API ${st.baseUrl} par ${if (st.isRunning) "active" else "paused"} hai. Security ke liye main secret API key bolkar nahi sunata — aap Mission Control (Settings) mein jaakar key copy ya regenerate kar sakte hain."
+                    } else {
+                        "Your local loopback API is ${if (st.isRunning) "active" else "paused"} at ${st.baseUrl}. For security, I won't read the secret key aloud — open Mission Control to copy or rotate it."
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Local API Key",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("bot sync") || lowerPc.contains("bot data lao") || lowerPc.contains("bot fetch") || lowerPc.contains("bot update")) &&
+                    botIdManager != null -> {
+                    botIdManager.syncNowAsync(reason = "voice")
+                    val reply = if (preferHindi) {
+                        "Ji Sir, aapka single bot (${botIdManager.botId}) abhi internet se taaza data la kar local database mein save kar raha hai. Mission Control mein open karke dekh sakte hain."
+                    } else {
+                        "Got it, Sir — bot ${botIdManager.botId} is now fetching fresh live web data into the local database."
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Bot Sync",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("bot band") || lowerPc.contains("bot pause") || lowerPc.contains("bot roko")) &&
+                    botIdManager != null -> {
+                    botIdManager.setAutoSyncEnabled(false)
+                    val reply = if (preferHindi) {
+                        "Ji Sir, bot ${botIdManager.botId} ka background auto-sync pause kar diya hai."
+                    } else {
+                        "Paused background auto-sync for bot ${botIdManager.botId}, Sir."
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Bot Pause",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("bot chalu") || lowerPc.contains("bot start") || lowerPc.contains("bot on")) &&
+                    botIdManager != null -> {
+                    botIdManager.setAutoSyncEnabled(true)
+                    botIdManager.syncNowAsync(reason = "voice_enable")
+                    val reply = if (preferHindi) {
+                        "Ji Sir, bot ${botIdManager.botId} ko 24×7 background sync par chalu kar diya hai — har 15 minute mein internet se real data save karega."
+                    } else {
+                        "Enabled 24×7 background sync for bot ${botIdManager.botId}, Sir."
+                    }
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Bot Start",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("bot id") || lowerPc.contains("bot status") || lowerPc.contains("mera bot") || lowerPc.contains("bot info") || lowerPc.contains("bot data")) &&
+                    botIdManager != null -> {
+                    val reply = botIdManager.formatStatusSummary(preferHindi)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = true),
+                        recordTopic = "Bot ID",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                (lowerPc.contains("webhook set karo") || lowerPc.contains("set webhook")) && n8nEngine != null -> {
+                    val url = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(trimmed)?.value.orEmpty()
+                    val ok = url.isNotBlank() && n8nEngine.saveWebhookUrl(url)
+                    val reply = if (ok) {
+                        "Ji Sir, external n8n Webhook URL save ho gaya: $url"
+                    } else {
+                        "Sir, valid http:// ya https:// Webhook URL bataiye, ya Mission Control mein paste kar dijiye."
+                    }
+                    neuralMesh?.recordOutcome(com.example.neural.NeuronId.N8N_WEBHOOK, "webhook:set", ok)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = ok),
+                        recordTopic = "n8n Webhook",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                n8nEngine?.matchWorkflowByVoice(lowerPc) != null -> {
+                    val matched = n8nEngine.matchWorkflowByVoice(lowerPc)!!
+                    val outcome = runCatching { n8nEngine.runWorkflow(matched.id, trimmed) }
+                    val ok = outcome.isSuccess
+                    val reply = outcome.getOrElse {
+                        if (preferHindi) "Sir, '${matched.name}' workflow run karte waqt dikkat aayi — ek baar Mission Control se check kijiye."
+                        else "Couldn't finish '${matched.name}', Sir — please check Mission Control."
+                    }
+                    neuralMesh?.recordOutcome(com.example.neural.NeuronId.WORKFLOW, "n8n:${matched.id}", ok)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = reply, executedDeviceCommand = ok),
+                        recordTopic = "n8n: ${matched.name}",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
+                // Autonomous multi-step app workflow (exit Jarvish -> open app -> New/Folder -> type script)
+                com.example.automation.JarvishAutonomousWorkflowRunner.isMultiStepCreatePrompt(lowerPc) &&
+                    autonomousWorkflowRunner != null -> {
+                    val knownApps = listOf("flipaclip", "capcut", "alight motion", "kinemaster", "canva", "notes", "keep", "whatsapp", "docs", "chrome")
+                    val targetApp = knownApps.firstOrNull { lowerPc.contains(it) } ?: "notes"
+                    val latestScript = backgroundProjectWorker?.getLatestCompletedScript()
+                    val folderName = Regex("(?:folder|foldar|project|नाम)\\s+([A-Za-z0-9_\\- ]{2,28})", RegexOption.IGNORE_CASE)
+                        .find(trimmed)?.groupValues?.getOrNull(1)?.trim()
+                        ?: latestScript?.first
+                    val report = autonomousWorkflowRunner.runAutoWorkflow(
+                        targetAppName = targetApp,
+                        folderOrProjectName = folderName,
+                        textToType = latestScript?.second,
+                        useSlideExit = lowerPc.contains("slide") || lowerPc.contains("slatyed") || lowerPc.contains("slaid"),
+                        preferHindi = preferHindi,
+                    )
+                    neuralMesh?.recordOutcome(com.example.neural.NeuronId.WORKFLOW, "auto:$targetApp", report.executed)
+                    return@withContext finalizeResult(
+                        HybridBrainResult(replyText = report.replyText, executedDeviceCommand = report.executed),
+                        recordTopic = "Autonomous Workflow",
+                        recordIntent = BrainIntent.ACTION,
+                    )
+                }
             }
         }
 
-        // Autonomous post-screen-share Account Navigation & Vision-Guided Multi-Touch / Gaming Gestures
+        // Autonomous post-screen-share Human-Like Tap/Click, Account Navigation & Vision Gestures
         if (skillDepth == 0) {
             val lowerDevice = trimmed.lowercase(Locale.ROOT)
+            val insideExternalApp = screenActionPipeline.isInsideExternalApp() ||
+                (JarvishServiceBridge.isScreenSharing.value && !JarvishServiceBridge.isAppInForeground.value)
+            val explicitDeviceSettings = screenActionPipeline.isExplicitDeviceSettingsCommand(lowerDevice)
             val isInAppAccountSwitch = (lowerDevice.contains("switch account") ||
                 lowerDevice.contains("account switch") ||
                 lowerDevice.contains("account badlo")) &&
-                (JarvishServiceBridge.isScreenSharing.value || JarvishServiceBridge.latestFrameJpeg.value != null)
+                (JarvishServiceBridge.isScreenSharing.value || JarvishServiceBridge.latestFrameJpeg.value != null || insideExternalApp)
+            val isInAppSettings = insideExternalApp && screenActionPipeline.isInAppSettingsCommand(lowerDevice)
 
-            if (!isInAppAccountSwitch) {
+            if (!isInAppAccountSwitch && !isInAppSettings && !insideExternalApp) {
                 val accountNav = screenActionPipeline.tryOpenAccountSettings(lowerDevice)
                 if (accountNav != null) {
                     return@withContext finalizeResult(
@@ -584,46 +862,95 @@ class JarvishHybridBrain(
                 }
             }
 
-            if (isInAppAccountSwitch || screenActionPipeline.isVisionGestureCommand(lowerDevice)) {
+            val wantsScreenInteraction = isInAppAccountSwitch ||
+                isInAppSettings ||
+                (!explicitDeviceSettings && screenActionPipeline.isVisionGestureCommand(lowerDevice))
+
+            if (wantsScreenInteraction) {
                 if (!screenActionPipeline.isAccessibilityConnected()) {
-                    screenActionPipeline.promptAccessibilityIfMissing()
-                    return@withContext finalizeResult(
-                        HybridBrainResult(
-                            replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
-                            executedDeviceCommand = false,
-                        ),
-                        recordTopic = "Accessibility Permission",
-                        recordIntent = BrainIntent.ACTION,
-                    )
-                }
-                JarvishServiceBridge.publishDeviceAction(
-                    id = "device_gesture",
-                    title = trimmed.take(38),
-                    stage = "Vision Scanning Screen",
-                    progressPercent = 30,
-                )
-                val frame = JarvishScreenCaptureService.captureFrameNow()
-                    ?: JarvishServiceBridge.latestFrameJpeg.value
-                if (frame != null && geminiBrain.isFirebaseReady()) {
-                    val visibleNodes = screenActionPipeline.readScreen(45)
-                    val dm = appContext.resources.displayMetrics
-                    val plan = geminiBrain.locateScreenAction(
-                        jpegBytes = frame,
-                        instruction = trimmed,
-                        accessibilityNodes = visibleNodes,
-                        screenWidthPx = dm.widthPixels,
-                        screenHeightPx = dm.heightPixels,
-                    )
-                    if (plan != null) {
-                        val (ok, msg) = screenActionPipeline.executeVisionGesture(plan, trimmed)
+                    if (isInAppSettings) {
+                        // Fall through cleanly to Android Settings if Accessibility isn't connected yet
+                    } else {
+                        screenActionPipeline.promptAccessibilityIfMissing()
                         return@withContext finalizeResult(
                             HybridBrainResult(
-                                replyText = msg,
-                                executedDeviceCommand = ok,
+                                replyText = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
+                                executedDeviceCommand = false,
                             ),
-                            recordTopic = "Vision Gesture",
+                            recordTopic = "Accessibility Permission",
                             recordIntent = BrainIntent.ACTION,
                         )
+                    }
+                } else {
+                    // Stage A: 0ms instant human-like Accessibility node + bilingual synonym click
+                    // (works cleanly even when Screen Share is OFF, and passes through the Cloud Orb!)
+                    val quickClick = screenActionPipeline.tryClickVisibleElement(trimmed, preferHindi)
+                    if (quickClick != null) {
+                        neuralMesh?.recordOutcome(com.example.neural.NeuronId.GESTURE, "tap:node", quickClick.first)
+                        return@withContext finalizeResult(
+                            HybridBrainResult(
+                                replyText = quickClick.second,
+                                executedDeviceCommand = quickClick.first,
+                            ),
+                            recordTopic = "Human Screen Tap",
+                            recordIntent = BrainIntent.ACTION,
+                        )
+                    }
+
+                    // Stage B: Gemini Vision + live interactive element coordinate map
+                    // (handles unlabeled avatars, gear/search/bell icons, video cards, ads, colored buttons, and game controls)
+                    JarvishServiceBridge.publishDeviceAction(
+                        id = "device_gesture",
+                        title = trimmed.take(38),
+                        stage = "Vision Scanning Screen",
+                        progressPercent = 30,
+                    )
+                    val frame = JarvishScreenCaptureService.captureFrameNow(waitMs = 350L)
+                        ?: JarvishServiceBridge.latestFrameJpeg.value
+                    val screenMap = screenActionPipeline.getInteractiveScreenMap(45)
+                    if (frame != null && geminiBrain.isFirebaseReady()) {
+                        val visibleNodes = screenActionPipeline.readScreen(45)
+                        val dm = appContext.resources.displayMetrics
+                        val plan = geminiBrain.locateScreenAction(
+                            jpegBytes = frame,
+                            instruction = trimmed,
+                            accessibilityNodes = visibleNodes,
+                            screenWidthPx = dm.widthPixels,
+                            screenHeightPx = dm.heightPixels,
+                            screenMap = screenMap,
+                        )
+                        if (plan != null && (plan.action != "NONE" || !isInAppSettings)) {
+                            val (ok, msg) = screenActionPipeline.executeVisionGesture(plan, trimmed)
+                            neuralMesh?.recordOutcome(com.example.neural.NeuronId.VISION, "vision:${plan.action}", ok)
+                            return@withContext finalizeResult(
+                                HybridBrainResult(
+                                    replyText = msg,
+                                    executedDeviceCommand = ok,
+                                ),
+                                recordTopic = "Vision Gesture",
+                                recordIntent = BrainIntent.ACTION,
+                            )
+                        }
+                    }
+
+                    // Stage C: Clear feedback when target isn't found and no Screen Share frame is available
+                    // (allow "setting kholo" to fall through to Android system Settings if not found inside app)
+                    if (!isInAppSettings && !isInAppAccountSwitch && screenActionPipeline.isVisionGestureCommand(lowerDevice)) {
+                        val targetLabel = screenActionPipeline.extractClickTargetLabel(trimmed)
+                        if (targetLabel.isNotBlank() && frame == null) {
+                            return@withContext finalizeResult(
+                                HybridBrainResult(
+                                    replyText = if (preferHindi) {
+                                        "Sir, screen par '$targetLabel' abhi nahi mila. Icons ya photos par tap karne ke liye Screen Share on kijiye."
+                                    } else {
+                                        "I couldn't find '$targetLabel' on this screen, Sir. Turn on Screen Share so I can visually locate icons and images."
+                                    },
+                                    executedDeviceCommand = false,
+                                ),
+                                recordTopic = "Human Screen Tap",
+                                recordIntent = BrainIntent.ACTION,
+                            )
+                        }
                     }
                 }
             }
@@ -738,6 +1065,21 @@ class JarvishHybridBrain(
                     recordTopic = "Parallel Tasks",
                     recordIntent = BrainIntent.ACTION,
                 )
+            }
+            // Tier 1: Zero-latency local intent brain (greetings, kaise ho, time/date, math, app launch, Advance Mode)
+            when (val local = localBrain.handle(trimmed, preferHindi)) {
+                is LocalBrainResult.Handled -> {
+                    return@withContext finalizeResult(
+                        HybridBrainResult(
+                            replyText = local.reply,
+                            executedDeviceCommand = local.executedDeviceCommand,
+                            emotion = local.emotion,
+                        ),
+                        recordTopic = if (local.executedDeviceCommand) trimmed.take(40) else null,
+                        recordIntent = if (local.executedDeviceCommand) BrainIntent.ACTION else BrainIntent.CHAT,
+                    )
+                }
+                LocalBrainResult.NotHandled -> Unit
             }
         }
 
@@ -1288,82 +1630,107 @@ class JarvishHybridBrain(
                 }
         }
 
-        // Route conversational queries through Firebase AI Logic (Gemini) first,
-        // keeping local smartBrain as an offline / transient-network fallback.
-        if (geminiBrain.isFirebaseReady()) {
-            when (
-                val geminiRes = if (enterpriseMemoryHub != null) {
-                    enterpriseMemoryHub.askAndLearn(
-                        userQuery = query,
-                        isVoiceMode = isVoiceMode,
-                        preferHindi = preferHindi,
-                        onPartialChunk = onPartialChunk,
-                    )
-                } else {
-                    geminiBrain.generateReply(
-                        userPrompt = query,
-                        isVoiceMode = isVoiceMode,
-                        preferHindi = preferHindi,
-                        onPartialChunk = onPartialChunk,
-                    )
-                }
-            ) {
-                is com.example.core.GeminiResult.Success -> {
+        // Tier 2 & 3 routing: When Screen Share is active and a live frame is available,
+        // attach the live screen + accessibility labels to Gemini Vision so Jarvish actually sees the screen.
+        val activeScreenFrame = if (attachmentType == "screen" || JarvishServiceBridge.isScreenSharing.value) {
+            screenContext?.frameJpegBytes
+                ?: JarvishScreenCaptureService.captureFrameNow(waitMs = 350L)
+                ?: JarvishServiceBridge.latestFrameJpeg.value
+        } else {
+            null
+        }
+        val geminiRes = if (activeScreenFrame != null && geminiBrain.isFirebaseReady()) {
+            val nodes = screenContext?.textNodes
+                ?: JarvishAccessibilityService.instance?.readScreenText(maxItems = 30).orEmpty()
+            val visionResult = geminiBrain.analyzeImageBytes(
+                jpegBytes = activeScreenFrame,
+                userPrompt = query,
+                isVoiceMode = isVoiceMode,
+                preferHindi = preferHindi,
+                accessibilityNodes = nodes,
+            )
+            if (visionResult is com.example.core.GeminiResult.Success) {
+                visionResult
+            } else if (enterpriseMemoryHub != null) {
+                enterpriseMemoryHub.askAndLearn(
+                    userQuery = query,
+                    isVoiceMode = isVoiceMode,
+                    preferHindi = preferHindi,
+                    onPartialChunk = onPartialChunk,
+                )
+            } else {
+                geminiBrain.generateReply(
+                    userPrompt = query,
+                    isVoiceMode = isVoiceMode,
+                    preferHindi = preferHindi,
+                    onPartialChunk = onPartialChunk,
+                )
+            }
+        } else if (enterpriseMemoryHub != null) {
+            enterpriseMemoryHub.askAndLearn(
+                userQuery = query,
+                isVoiceMode = isVoiceMode,
+                preferHindi = preferHindi,
+                onPartialChunk = onPartialChunk,
+            )
+        } else {
+            geminiBrain.generateReply(
+                userPrompt = query,
+                isVoiceMode = isVoiceMode,
+                preferHindi = preferHindi,
+                onPartialChunk = onPartialChunk,
+            )
+        }
+
+        when (geminiRes) {
+            is com.example.core.GeminiResult.Success -> {
+                smartBrain.recordTurn(
+                    userInput = query,
+                    assistantReply = geminiRes.text,
+                    intent = BrainIntent.CHAT,
+                )
+                return@withContext HybridBrainResult(
+                    replyText = geminiRes.text,
+                    executedDeviceCommand = false,
+                    isPlaceholderAi = false,
+                    emotion = geminiRes.emotion,
+                )
+            }
+            is com.example.core.GeminiResult.Error -> {
+                microCluster?.tryCacheLookup(query)?.let { cached ->
                     smartBrain.recordTurn(
                         userInput = query,
-                        assistantReply = geminiRes.text,
+                        assistantReply = cached.text,
                         intent = BrainIntent.CHAT,
                     )
                     return@withContext HybridBrainResult(
-                        replyText = geminiRes.text,
+                        replyText = cached.text,
                         executedDeviceCommand = false,
                         isPlaceholderAi = false,
-                        emotion = geminiRes.emotion,
+                        emotion = cached.emotion,
                     )
                 }
-                is com.example.core.GeminiResult.Error -> {
-                    if (!geminiRes.isTransientNetwork) {
-                        return@withContext HybridBrainResult(
-                            replyText = geminiRes.message,
-                            executedDeviceCommand = false,
-                            isPlaceholderAi = false,
-                        )
-                    }
-                    // On transient network error, only fall back to local smartBrain if it has a real answer
-                    val (smartReply, actionToRun) = smartBrain.askSuspend(query, responseMode)
-                    if (smartReply != JarvishSmartBrain.EXACT_INFO_NOT_FOUND_REPLY) {
-                        val ranAction = if (!actionToRun.isNullOrBlank()) {
-                            systemExecutor.execute(actionToRun).executed
-                        } else {
-                            false
-                        }
-                        return@withContext HybridBrainResult(
-                            replyText = smartReply,
-                            executedDeviceCommand = ranAction,
-                            isPlaceholderAi = false,
-                        )
-                    }
-                    return@withContext HybridBrainResult(
-                        replyText = geminiRes.message,
-                        executedDeviceCommand = false,
-                        isPlaceholderAi = false,
-                    )
+                val dataRes = dataEngine.query(
+                    rawQuery = query,
+                    preferHindi = preferHindi,
+                    isVoiceMode = isVoiceMode,
+                )
+                if (!dataRes.isOffline && dataRes.text.isNotBlank()) {
+                    microCluster?.putCache(query, dataRes.text, dataRes.source, dataRes.emotion)
                 }
+                smartBrain.recordTurn(
+                    userInput = query,
+                    assistantReply = dataRes.text,
+                    intent = BrainIntent.CHAT,
+                )
+                return@withContext HybridBrainResult(
+                    replyText = dataRes.text,
+                    executedDeviceCommand = false,
+                    isPlaceholderAi = false,
+                    emotion = dataRes.emotion,
+                )
             }
         }
-
-        // 4-Layer JarvishSmartBrain.ask() offline fallback when Firebase AI is unavailable
-        val (smartReply, actionToRun) = smartBrain.askSuspend(query, responseMode)
-        val ranAction = if (!actionToRun.isNullOrBlank()) {
-            systemExecutor.execute(actionToRun).executed
-        } else {
-            false
-        }
-        return@withContext HybridBrainResult(
-            replyText = smartReply,
-            executedDeviceCommand = ranAction,
-            isPlaceholderAi = false,
-        )
     }
 
     fun clearConversationContext() {
@@ -1482,13 +1849,47 @@ class JarvishHybridBrain(
             lower.contains("read screen") ||
             lower.contains("screen padho") ||
             lower.contains("screen read") ||
+            lower.contains("screen dekho") ||
+            lower.contains("screen dekh") ||
+            lower.contains("screen par") ||
+            lower.contains("screen pe") ||
+            lower.contains("mera screen") ||
+            lower.contains("on screen") ||
             lower.contains("ye kya likha hai") ||
             lower.contains("yeh kya likha hai") ||
             lower.contains("yahan kya likha hai") ||
+            lower.contains("yahan kya hai") ||
+            lower.contains("yaha kya hai") ||
             lower.contains("is screen par kya hai") ||
+            lower.contains("kya dikh raha") ||
+            lower.contains("kya dikh rha") ||
+            lower.contains("samne kya hai") ||
+            lower.contains("dekh kar batao") ||
+            lower.contains("dekhke batao") ||
+            lower.contains("ye kya hai") ||
+            lower.contains("yeh kya hai") ||
+            lower.contains("kaun sa app") ||
+            lower.contains("kaunse app") ||
+            lower.contains("kitne app") ||
             lower.contains("what is on my screen") ||
+            lower.contains("what do you see") ||
+            lower.contains("describe my screen") ||
+            lower.contains("describe the screen") ||
+            lower.contains("look at my screen") ||
+            lower.contains("see my screen") ||
             lower.contains("summarize my screen") ||
-            lower.contains("screen summarize")
+            lower.contains("screen summarize") ||
+            lower.contains("what is this") ||
+            lower.contains("which app is") ||
+            lower.contains("explain this") ||
+            lower.contains("read this") ||
+            lower.contains("स्क्रीन") ||
+            lower.contains("दिख रहा") ||
+            lower.contains("देखो") ||
+            lower.contains("पढ़ो") ||
+            lower.contains("ये क्या है") ||
+            lower.contains("यह क्या है") ||
+            lower.contains("सामने क्या")
 
     private fun isSaveNoteCommand(lower: String): Boolean =
         lower.startsWith("save note ") ||
@@ -1622,6 +2023,8 @@ class JarvishHybridBrain(
                     jpegBytes = snapshot.frameJpegBytes,
                     userPrompt = visionPrompt,
                     isVoiceMode = responseMode == ResponseMode.VOICE,
+                    preferHindi = preferHindi,
+                    accessibilityNodes = snapshot.textNodes,
                 )
             ) {
                 is com.example.core.GeminiResult.Success -> {

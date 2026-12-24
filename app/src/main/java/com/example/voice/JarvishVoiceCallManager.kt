@@ -59,8 +59,6 @@ class JarvishVoiceCallManager(context: Context) {
 
     private var savedNotifVolume: Int = -1
     private var savedSystemVolume: Int = -1
-    private var notifWasMuted: Boolean = false
-    private var systemWasMuted: Boolean = false
 
     @Volatile
     private var noiseSuppressor: NoiseSuppressor? = null
@@ -98,23 +96,12 @@ class JarvishVoiceCallManager(context: Context) {
                 }
 
                 muteBeepStreamsOnWorker(am)
-                requestCallAudioFocus(am, allowCoexistWithScreenShare)
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val speaker = am.availableCommunicationDevices.firstOrNull {
-                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                    }
-                    if (speaker != null) {
-                        am.setCommunicationDevice(speaker)
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = true
-                }
-                Log.i(TAG, "Entered HD voice call mode (screenShareCoexist=$allowCoexistWithScreenShare)")
+                // Keep MODE_NORMAL + MAY_DUCK focus so Google SpeechRecognizer gets full-bandwidth
+                // crystal-clear microphone input without VoIP narrowband gating or earpiece routing.
+                requestCallAudioFocus(am, allowCoexistWithScreenShare = true)
+                Log.i(TAG, "Entered full-clarity voice mode (screenShareCoexist=$allowCoexistWithScreenShare)")
             }.onFailure { err ->
-                Log.w(TAG, "Unable to enter MODE_IN_COMMUNICATION cleanly", err)
+                Log.w(TAG, "Unable to enter voice mode cleanly", err)
             }
         }
     }
@@ -134,23 +121,10 @@ class JarvishVoiceCallManager(context: Context) {
             if (!inCallMode.compareAndSet(true, false) || am == null) return@post
 
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    val previous = savedCommDevice
-                    if (previous != null) {
-                        am.setCommunicationDevice(previous)
-                    } else {
-                        am.clearCommunicationDevice()
-                    }
-                    savedCommDevice = null
-                } else {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = savedSpeakerphoneOn
-                }
-                am.mode = savedAudioMode
                 abandonCallAudioFocus(am)
-                Log.i(TAG, "Exited HD voice call mode")
+                Log.i(TAG, "Exited full-clarity voice mode")
             }.onFailure { err ->
-                Log.w(TAG, "Unable to restore audio mode cleanly", err)
+                Log.w(TAG, "Unable to release voice audio focus cleanly", err)
             }
         }
     }
@@ -254,19 +228,7 @@ class JarvishVoiceCallManager(context: Context) {
                 restoreBeepStreamsOnWorker(am)
                 if (inCallMode.compareAndSet(true, false)) {
                     runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val previous = savedCommDevice
-                            if (previous != null) {
-                                am.setCommunicationDevice(previous)
-                            } else {
-                                am.clearCommunicationDevice()
-                            }
-                            savedCommDevice = null
-                        } else {
-                            @Suppress("DEPRECATION")
-                            am.isSpeakerphoneOn = savedSpeakerphoneOn
-                        }
-                        am.mode = savedAudioMode
+                        savedCommDevice = null
                         abandonCallAudioFocus(am)
                     }
                 }
@@ -282,41 +244,59 @@ class JarvishVoiceCallManager(context: Context) {
 
     private fun muteBeepStreamsOnWorker(am: AudioManager) {
         if (!isBeepMuted.compareAndSet(false, true)) return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                notifWasMuted = am.isStreamMute(AudioManager.STREAM_NOTIFICATION)
-                systemWasMuted = am.isStreamMute(AudioManager.STREAM_SYSTEM)
-                if (!notifWasMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+        synchronized(beepLock) {
+            if (sharedBeepMuteCount == 0) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    sharedNotifWasMuted = runCatching {
+                        am.isStreamMute(AudioManager.STREAM_NOTIFICATION)
+                    }.getOrDefault(false)
+                    sharedSystemWasMuted = runCatching {
+                        am.isStreamMute(AudioManager.STREAM_SYSTEM)
+                    }.getOrDefault(false)
+                    if (!sharedNotifWasMuted) {
+                        runCatching {
+                            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_MUTE, 0)
+                        }
+                    }
+                    if (!sharedSystemWasMuted) {
+                        runCatching {
+                            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
+                        }
+                    }
+                } else {
+                    savedNotifVolume = runCatching { am.getStreamVolume(AudioManager.STREAM_NOTIFICATION) }.getOrDefault(-1)
+                    savedSystemVolume = runCatching { am.getStreamVolume(AudioManager.STREAM_SYSTEM) }.getOrDefault(-1)
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0) }
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0) }
                 }
-                if (!systemWasMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_MUTE, 0)
-                }
-            } else {
-                savedNotifVolume = am.getStreamVolume(AudioManager.STREAM_NOTIFICATION)
-                savedSystemVolume = am.getStreamVolume(AudioManager.STREAM_SYSTEM)
-                am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, 0, 0)
-                am.setStreamVolume(AudioManager.STREAM_SYSTEM, 0, 0)
             }
+            sharedBeepMuteCount++
         }
     }
 
     private fun restoreBeepStreamsOnWorker(am: AudioManager) {
         if (!isBeepMuted.compareAndSet(true, false)) return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                if (!notifWasMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
-                }
-                if (!systemWasMuted) {
-                    am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
-                }
-            } else {
-                if (savedNotifVolume >= 0) {
-                    am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0)
-                }
-                if (savedSystemVolume >= 0) {
-                    am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0)
+        synchronized(beepLock) {
+            sharedBeepMuteCount = (sharedBeepMuteCount - 1).coerceAtLeast(0)
+            if (sharedBeepMuteCount == 0) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    if (!sharedNotifWasMuted) {
+                        runCatching {
+                            am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0)
+                        }
+                    }
+                    if (!sharedSystemWasMuted) {
+                        runCatching {
+                            am.adjustStreamVolume(AudioManager.STREAM_SYSTEM, AudioManager.ADJUST_UNMUTE, 0)
+                        }
+                    }
+                } else {
+                    if (savedNotifVolume >= 0) {
+                        runCatching { am.setStreamVolume(AudioManager.STREAM_NOTIFICATION, savedNotifVolume, 0) }
+                    }
+                    if (savedSystemVolume >= 0) {
+                        runCatching { am.setStreamVolume(AudioManager.STREAM_SYSTEM, savedSystemVolume, 0) }
+                    }
                 }
             }
         }
@@ -341,7 +321,7 @@ class JarvishVoiceCallManager(context: Context) {
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             val req = AudioFocusRequest.Builder(focusGain)
@@ -349,10 +329,10 @@ class JarvishVoiceCallManager(context: Context) {
                 .setWillPauseWhenDucked(false)
                 .build()
             audioFocusRequest = req
-            am.requestAudioFocus(req)
+            runCatching { am.requestAudioFocus(req) }
         } else {
             @Suppress("DEPRECATION")
-            am.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, focusGain)
+            runCatching { am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, focusGain) }
         }
     }
 
@@ -375,5 +355,9 @@ class JarvishVoiceCallManager(context: Context) {
         private const val PEAK_RMS_RANGE = 3200.0
         private const val BARGE_IN_RMS_THRESHOLD = 2200.0
         private const val REQUIRED_HOT_FRAMES = 3
+        private val beepLock = Any()
+        private var sharedBeepMuteCount = 0
+        private var sharedNotifWasMuted = false
+        private var sharedSystemWasMuted = false
     }
 }

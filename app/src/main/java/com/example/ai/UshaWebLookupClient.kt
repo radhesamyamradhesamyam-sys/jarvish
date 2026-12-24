@@ -47,29 +47,77 @@ class UshaWebLookupClient {
             if (cleaned.length < 2) return@withContext WebLookupOutcome.NotFound
 
             var sawNetworkError = false
+            val topic = extractCleanTopic(cleaned)
 
-            when (val wiki = queryWikipediaOutcome(cleaned, preferHindi)) {
+            // 1. Direct Wikipedia REST summary in preferred language
+            when (val wiki = queryWikipediaOutcome(topic, preferHindi)) {
                 is WebLookupOutcome.Found -> return@withContext wiki
                 WebLookupOutcome.NetworkError -> sawNetworkError = true
                 WebLookupOutcome.NotFound -> Unit
             }
 
-            when (val ddg = queryDuckDuckGoOutcome(cleaned)) {
+            // 2. Direct Wikipedia REST summary in alternate language (natural Hinglish names match EN Wikipedia best)
+            when (val wikiAlt = queryWikipediaOutcome(topic, preferHindi = !preferHindi)) {
+                is WebLookupOutcome.Found -> return@withContext wikiAlt
+                WebLookupOutcome.NetworkError -> sawNetworkError = true
+                WebLookupOutcome.NotFound -> Unit
+            }
+
+            // 3. Wikipedia Search API -> resolve natural phrases (e.g. "Shahrukh Khan ko jante hain") to exact article
+            when (val wikiSearch = queryWikipediaSearchOutcome(topic, preferHindi = preferHindi)) {
+                is WebLookupOutcome.Found -> return@withContext wikiSearch
+                WebLookupOutcome.NetworkError -> sawNetworkError = true
+                WebLookupOutcome.NotFound -> Unit
+            }
+            when (val wikiSearchAlt = queryWikipediaSearchOutcome(topic, preferHindi = !preferHindi)) {
+                is WebLookupOutcome.Found -> return@withContext wikiSearchAlt
+                WebLookupOutcome.NetworkError -> sawNetworkError = true
+                WebLookupOutcome.NotFound -> Unit
+            }
+
+            // 4. DuckDuckGo Instant Answer API fallback
+            when (val ddg = queryDuckDuckGoOutcome(topic)) {
                 is WebLookupOutcome.Found -> return@withContext ddg
                 WebLookupOutcome.NetworkError -> sawNetworkError = true
                 WebLookupOutcome.NotFound -> Unit
             }
 
-            if (preferHindi) {
-                when (val wikiEn = queryWikipediaOutcome(cleaned, preferHindi = false)) {
-                    is WebLookupOutcome.Found -> return@withContext wikiEn
-                    WebLookupOutcome.NetworkError -> sawNetworkError = true
-                    WebLookupOutcome.NotFound -> Unit
-                }
-            }
-
             if (sawNetworkError) WebLookupOutcome.NetworkError else WebLookupOutcome.NotFound
         }
+
+    private fun queryWikipediaSearchOutcome(query: String, preferHindi: Boolean): WebLookupOutcome {
+        return try {
+            val lang = if (preferHindi) "hi" else "en"
+            val normalized = query.trim()
+            if (normalized.length < 2) return WebLookupOutcome.NotFound
+
+            val encoded = URLEncoder.encode(normalized, StandardCharsets.UTF_8.name())
+            val url = "https://$lang.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&srlimit=1&utf8=1&format=json"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+
+            val bestTitle = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return WebLookupOutcome.NotFound
+                val body = response.body?.string().orEmpty()
+                if (body.isBlank()) return WebLookupOutcome.NotFound
+                val results = JSONObject(body)
+                    .optJSONObject("query")
+                    ?.optJSONArray("search")
+                if (results == null || results.length() == 0) return WebLookupOutcome.NotFound
+                results.optJSONObject(0)?.optString("title")?.trim().orEmpty()
+            }
+
+            if (bestTitle.length < 2) return WebLookupOutcome.NotFound
+            queryWikipediaOutcome(bestTitle, preferHindi = preferHindi)
+        } catch (_: java.io.IOException) {
+            WebLookupOutcome.NetworkError
+        } catch (_: Exception) {
+            WebLookupOutcome.NotFound
+        }
+    }
 
     private fun queryWikipediaOutcome(query: String, preferHindi: Boolean): WebLookupOutcome {
         return try {
@@ -184,10 +232,15 @@ class UshaWebLookupClient {
 
     fun extractCleanTopic(raw: String): String {
         var cleaned = raw.trim().trimEnd('?', '.', '!', '।')
-        val lower = cleaned.lowercase(Locale.ROOT)
         val prefixes = listOf(
             "deep research:",
             "deep research ",
+            "do you know about ",
+            "do you know who ",
+            "do you know ",
+            "please tell me about ",
+            "tell me about ",
+            "can you tell me about ",
             "who is ",
             "who was ",
             "what is ",
@@ -195,34 +248,94 @@ class UshaWebLookupClient {
             "what was ",
             "where is ",
             "when was ",
-            "tell me about ",
             "explain ",
             "define ",
             "search for ",
             "search ",
+            "kya aap jante hain ",
+            "kya tum jante ho ",
+            "aap jante hain ",
             "kya hai ",
             "kaun hai ",
+            "kaun hain ",
+            "batao ",
+            "bataiye ",
+            "please ",
         )
-        for (p in prefixes) {
-            if (lower.startsWith(p)) {
-                cleaned = cleaned.substring(p.length).trim()
-                break
-            }
-        }
         val suffixes = listOf(
-            " kya hai",
-            " kaun hai",
+            " ko aap jante hain",
+            " ko jante hain",
+            " ko jante ho",
+            " ko jaante hain",
+            " ko jaante ho",
+            " ko pehchante ho",
+            " ko pehchante hain",
+            " ke bare mein bataiye",
+            " ke baare mein bataiye",
+            " ke bare me bataiye",
+            " ke baare me bataiye",
             " ke bare mein batao",
             " ke baare mein batao",
             " ke bare me batao",
             " ke baare me batao",
+            " ke bare mein",
+            " ke baare mein",
+            " ke bare me",
+            " ke baare me",
+            " kaun hain",
+            " kaun hai",
+            " kaun the",
+            " kaun tha",
+            " kya hota hai",
+            " kya hoti hai",
+            " kya hote hain",
+            " kya hai",
+            " jante hain",
+            " jante ho",
+            " bataiye",
+            " batao",
+            " please",
+            " को जानते हैं क्या",
+            " को जानते हो क्या",
+            " को जानते हैं",
+            " को जानते हो",
+            " को पहचानते हैं",
+            " को पहचानते हो",
+            " जानते हैं क्या",
+            " जानते हो क्या",
+            " जानते हैं",
+            " जानते हो",
+            " के बारे में बताइए",
+            " के बारे में बताएं",
+            " के बारे में बताओ",
+            " के बारे में",
+            " कौन हैं",
+            " कौन है",
+            " क्या है",
+            " बताइए",
+            " बताओ",
         )
-        val cleanedLower = cleaned.lowercase(Locale.ROOT)
-        for (s in suffixes) {
-            if (cleanedLower.endsWith(s)) {
-                cleaned = cleaned.substring(0, cleaned.length - s.length).trim()
-                break
+        var changed = true
+        var passes = 0
+        while (changed && passes < 3) {
+            changed = false
+            val lower = cleaned.lowercase(Locale.ROOT)
+            for (p in prefixes) {
+                if (lower.startsWith(p)) {
+                    cleaned = cleaned.substring(p.length).trim()
+                    changed = true
+                    break
+                }
             }
+            val lowerAfterPrefix = cleaned.lowercase(Locale.ROOT)
+            for (s in suffixes) {
+                if (lowerAfterPrefix.endsWith(s)) {
+                    cleaned = cleaned.substring(0, cleaned.length - s.length).trim()
+                    changed = true
+                    break
+                }
+            }
+            passes++
         }
         return cleaned.ifBlank { raw.trim() }
     }

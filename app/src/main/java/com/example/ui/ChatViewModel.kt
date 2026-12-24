@@ -338,7 +338,9 @@ class ChatViewModel(
 
             val sharingActive = JarvishServiceBridge.isScreenSharing.value
             if (sharingActive) {
-                com.example.services.JarvishScreenCaptureService.captureFrameNow()
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.example.services.JarvishScreenCaptureService.captureFrameNow(waitMs = 350L)
+                }
             }
             val result = hybridBrain.process(
                 userInput = cleaned,
@@ -483,16 +485,19 @@ class ChatViewModel(
     }
 
     fun toggleLiveMute() {
+        setLiveMuted(!_uiState.value.liveMuted)
+    }
+
+    fun setLiveMuted(muted: Boolean) {
         _uiState.update { state ->
-            val newMuted = !state.liveMuted
             state.copy(
-                liveMuted = newMuted,
-                liveVoiceState = if (newMuted && state.liveVoiceState == LiveVoiceState.LISTENING) {
+                liveMuted = muted,
+                liveVoiceState = if (muted && state.liveVoiceState == LiveVoiceState.LISTENING) {
                     LiveVoiceState.IDLE
                 } else {
                     state.liveVoiceState
                 },
-                liveMicLevel = if (newMuted) 0f else state.liveMicLevel,
+                liveMicLevel = if (muted) 0f else state.liveMicLevel,
             )
         }
     }

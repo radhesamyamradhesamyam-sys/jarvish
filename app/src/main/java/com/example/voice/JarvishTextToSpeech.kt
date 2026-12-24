@@ -128,13 +128,8 @@ class JarvishTextToSpeech(
     }
 
     private fun buildSpeechAudioAttributes(): AudioAttributes {
-        val usage = if (voiceCallMode) {
-            AudioAttributes.USAGE_VOICE_COMMUNICATION
-        } else {
-            AudioAttributes.USAGE_ASSISTANT
-        }
         return AudioAttributes.Builder()
-            .setUsage(usage)
+            .setUsage(AudioAttributes.USAGE_ASSISTANT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
     }
@@ -177,17 +172,20 @@ class JarvishTextToSpeech(
             !isExplicitlyFemale && isMaleVoiceName(name)
         }
 
-        // Rank neural/deep Hindi male voices (hid/hie) and higher quality voices first
+        // Rank neural/deep Hindi male voices (hid/hie/him) and higher quality voices first
         fun voiceScore(voice: Voice): Int {
             val name = voice.name.orEmpty().lowercase(Locale.ROOT)
             var score = 0
             if (voice.locale?.language?.equals(targetLang, ignoreCase = true) == true) score += 100
             if (voice.locale?.country?.equals(targetLocale.country, ignoreCase = true) == true) score += 40
-            if (name.contains("-hid-")) score += 35
-            if (name.contains("-hie-")) score += 28
-            if (name.contains("male") || name.contains("-m-")) score += 20
+            if (name.contains("-hid-")) score += 45
+            if (name.contains("-hie-")) score += 38
+            if (name.contains("-him-")) score += 32
+            if (name.contains("male") || name.contains("-m-")) score += 22
+            if (name.contains("local")) score += 12
             if (name.contains("network")) score += 8
-            if (voice.quality >= Voice.QUALITY_HIGH) score += 10
+            if (voice.quality >= Voice.QUALITY_VERY_HIGH) score += 18
+            else if (voice.quality >= Voice.QUALITY_HIGH) score += 10
             return score
         }
 
@@ -205,6 +203,7 @@ class JarvishTextToSpeech(
             lowerName.contains("-m-") ||
             lowerName.contains("-hid-") ||
             lowerName.contains("-hie-") ||
+            lowerName.contains("-him-") ||
             lowerName.contains("end") ||
             lowerName.contains("hie") ||
             lowerName.contains("hid")
@@ -233,6 +232,7 @@ class JarvishTextToSpeech(
 
                 override fun onDone(utteranceId: String?) {
                     val id = utteranceId ?: return
+                    if (isIntermediateUtteranceId(id)) return
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
                         stopSpeechLevelTicker()
@@ -243,6 +243,7 @@ class JarvishTextToSpeech(
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     val id = utteranceId ?: "tts_error"
+                    if (isIntermediateUtteranceId(id)) return
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
                         stopSpeechLevelTicker()
@@ -252,6 +253,7 @@ class JarvishTextToSpeech(
 
                 override fun onError(utteranceId: String?, errorCode: Int) {
                     val id = utteranceId ?: "tts_error_$errorCode"
+                    if (isIntermediateUtteranceId(id)) return
                     mainHandler.post {
                         if (activeUtteranceId == id) activeUtteranceId = null
                         stopSpeechLevelTicker()
@@ -502,26 +504,42 @@ class JarvishTextToSpeech(
                 normalized == "namaste sir main jarvis hoon" ||
                 normalized == "namaste sir main jarvis hun" -> JarvishSoundClip.WELCOME
             normalized == "आज आप क्या करना पसंद करेंगे सर" ||
-                normalized == "aaj aap kya karna pasand karenge sir" -> JarvishSoundClip.READY
+                normalized == "आज आप क्या करना पसंद करेंगे" ||
+                normalized == "aaj aap kya karna pasand karenge sir" ||
+                normalized == "aaj aap kya karna pasand karenge" -> JarvishSoundClip.READY
             normalized == "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है" ||
+                normalized == "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है सर" ||
                 normalized == "aapne jo project banane ko diya tha vah ready ho gaya hai" ||
-                normalized == "aapne jo project banane ko diya tha woh ready ho gaya hai" -> JarvishSoundClip.DONE
+                normalized == "aapne jo project banane ko diya tha vah ready ho gaya hai sir" ||
+                normalized == "aapne jo project banane ko diya tha woh ready ho gaya hai" ||
+                normalized == "aapne jo project banane ko diya tha woh ready ho gaya hai sir" -> JarvishSoundClip.DONE
             else -> null
         }
     }
 
     private fun resolveEmotionProsody(emotion: String): Pair<Float, Float> {
-        // Subtle cinematic deltas keep Jarvish anchored to the calm, deep reference voice.
+        // Anchored to the calm, warm, slightly brisk deep male Hindi reference voice.
         val (pitchDelta, rateDelta) = when (emotion.trim().uppercase(Locale.ROOT)) {
-            "EXCITED" -> 0.04f to 0.03f
+            "EXCITED" -> 0.03f to 0.04f
             "HAPPY" -> 0.02f to 0.01f
             "CARING" -> -0.03f to -0.04f
-            "SERIOUS" -> -0.04f to -0.02f
+            "SERIOUS" -> -0.04f to -0.03f
             else -> 0.0f to 0.0f
         }
-        val effectivePitch = (voicePitch + pitchDelta).coerceIn(0.68f, 0.92f)
-        val effectiveRate = (voiceSpeed + rateDelta).coerceIn(0.82f, 1.08f)
+        val effectivePitch = (voicePitch + pitchDelta).coerceIn(0.70f, 0.96f)
+        val effectiveRate = (voiceSpeed + rateDelta).coerceIn(0.86f, 1.18f)
         return effectivePitch to effectiveRate
+    }
+
+    /**
+     * Splits multi-sentence text so each sentence is spoken cleanly with a brief human-like
+     * breathing pause in between, matching the calm natural cadence of the reference clips.
+     */
+    private fun splitForHumanCadence(text: String): List<String> {
+        val sentences = JarvishResponseFormatter.splitIntoSentences(text)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        return if (sentences.size in 2..6) sentences else listOf(text.trim())
     }
 
     private fun speakInternal(
@@ -555,14 +573,31 @@ class JarvishTextToSpeech(
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
         }
         if (isReleased) return
-        val queueMode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        val segments = splitForHumanCadence(text)
+        val segPrefix = utteranceId
         runCatching {
-            engine.speak(text, queueMode, params, utteranceId)
+            segments.forEachIndexed { idx, segment ->
+                val isFirst = idx == 0
+                val isLast = idx == segments.lastIndex
+                val mode = if (isFirst && !queueAdd) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                val segId = if (isLast) segPrefix else "${segPrefix}$SEG_MARKER$idx"
+                engine.speak(segment, mode, params, segId)
+                if (!isLast) {
+                    engine.playSilentUtterance(
+                        HUMAN_SENTENCE_PAUSE_MS,
+                        TextToSpeech.QUEUE_ADD,
+                        "${segPrefix}$PAUSE_MARKER$idx",
+                    )
+                }
+            }
         }.onFailure { err ->
             Log.e(TAG, "TTS speak failed safely", err)
             mainHandler.post { listener?.onSpeechError(utteranceId) }
         }
     }
+
+    private fun isIntermediateUtteranceId(id: String): Boolean =
+        id.contains(SEG_MARKER) || id.contains(PAUSE_MARKER)
 
     private fun resolveLocale(text: String, preferredLocaleTag: String): Locale {
         val hasDevanagari = text.any { it in '\u0900'..'\u097F' }
@@ -642,8 +677,11 @@ class JarvishTextToSpeech(
     companion object {
         private const val TAG = "JarvishTTS"
         private const val SPEECH_LEVEL_INTERVAL_MS = 60L
-        const val DEFAULT_PITCH = 0.78f
-        const val DEFAULT_RATE = 0.92f
+        private const val HUMAN_SENTENCE_PAUSE_MS = 175L
+        const val SEG_MARKER = "__jseg_"
+        const val PAUSE_MARKER = "__jpause_"
+        const val DEFAULT_PITCH = 0.80f
+        const val DEFAULT_RATE = 1.03f
         private val PUNCT_STRIP_REGEX = Regex("[.,!?।\"'`*#_\\-—–:;()\\[\\]{}]")
         private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 

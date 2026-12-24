@@ -320,12 +320,18 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 else -> {
-                    voiceLoopController.speakReply(
-                        text = result.replyText,
-                        localeTag = localeTag,
-                        utteranceId = "msg_$msgId",
-                        emotion = result.emotion,
-                    )
+                    if (result.replyText.isNotBlank()) {
+                        voiceLoopController.speakReply(
+                            text = result.replyText,
+                            localeTag = localeTag,
+                            utteranceId = "msg_$msgId",
+                            emotion = result.emotion,
+                        )
+                    } else if (!chatViewModel.uiState.value.liveMuted &&
+                        chatViewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE
+                    ) {
+                        voiceLoopController.bargeInAndListen()
+                    }
                 }
             }
         }
@@ -427,9 +433,8 @@ private fun JarvishRootScreen(
     // Receive Mute, Stop Screen Share, and Ask Jarvish actions from Floating Orb or Notification
     DisposableEffect(Unit) {
         JarvishServiceBridge.onMuteToggleRequested = { muted ->
-            if (viewModel.uiState.value.liveMuted != muted) {
-                viewModel.toggleLiveMute()
-            }
+            JarvishServiceBridge.setMicMuted(muted)
+            viewModel.setLiveMuted(muted)
             voiceLoopController.setMuted(muted)
         }
         JarvishServiceBridge.onStopScreenShareRequested = {
@@ -437,6 +442,8 @@ private fun JarvishRootScreen(
         }
         JarvishServiceBridge.onStopCoreRequested = {
             voiceLoopController.stopLoop()
+            JarvishServiceBridge.setMicMuted(false)
+            viewModel.setLiveMuted(false)
             viewModel.setLiveScreenShare(false)
             if (viewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
                 viewModel.closeOverlay()
@@ -446,6 +453,8 @@ private fun JarvishRootScreen(
         JarvishServiceBridge.onVoiceAskRequested = {
             if (crashAndWakeGuard.canRunVoice(context) && voiceLoopController.isRecognitionAvailable()) {
                 crashAndWakeGuard.stopWakeMonitor()
+                JarvishServiceBridge.setMicMuted(false)
+                viewModel.setLiveMuted(false)
                 voiceLoopController.setMuted(false)
                 voiceLoopController.bargeInAndListen()
             }
@@ -462,6 +471,9 @@ private fun JarvishRootScreen(
             val state = viewModel.uiState.value
             jarvishTts.setVoiceTuning(pitch ?: state.voicePitch, speed ?: state.voiceSpeed)
         }
+        JarvishServiceBridge.onAdvanceModeChangeRequested = { enabled ->
+            viewModel.refreshAiReadyStatus(enabled)
+        }
         onDispose {
             JarvishServiceBridge.onMuteToggleRequested = null
             JarvishServiceBridge.onStopScreenShareRequested = null
@@ -471,6 +483,7 @@ private fun JarvishRootScreen(
             JarvishServiceBridge.onThemeChangeRequested = null
             JarvishServiceBridge.onClearChatsRequested = null
             JarvishServiceBridge.onVoiceTuningRequested = null
+            JarvishServiceBridge.onAdvanceModeChangeRequested = null
         }
     }
 
@@ -525,6 +538,19 @@ private fun JarvishRootScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 JarvishServiceBridge.setAppInForeground(true)
+                // Reclaim single mic ownership smoothly if returning to Jarvish while Screen Share is active
+                JarvishCoreService.pauseVoice(context)
+                val resumeState = viewModel.uiState.value
+                if (resumeState.activeOverlay == ActiveScreenOverlay.LIVE_MODE &&
+                    !resumeState.liveMuted &&
+                    crashAndWakeGuard.canRunVoice(context)
+                ) {
+                    voiceLoopController.startLiveSession(
+                        languageTag = resumeState.voiceLanguage.localeTag,
+                        playWelcomeClip = false,
+                    )
+                }
+
                 viewModel.refreshPermissionsAsync(context)
                 viewModel.refreshClipboardSnippet(context)
                 viewModel.refreshMissionMonitor()
@@ -548,6 +574,21 @@ private fun JarvishRootScreen(
                 }
             } else if (event == Lifecycle.Event.ON_PAUSE) {
                 JarvishServiceBridge.setAppInForeground(false)
+                val pauseState = viewModel.uiState.value
+                val sharingOrStarting = JarvishServiceBridge.isScreenSharing.value || pauseState.liveScreenShareActive
+                val liveOrSharing = pauseState.activeOverlay == ActiveScreenOverlay.LIVE_MODE || sharingOrStarting
+                if (liveOrSharing) {
+                    // Always yield Activity SpeechRecognizer in background so Android 12+ doesn't starve the mic
+                    voiceLoopController.pauseForHandoff()
+                    // Hand off hands-free mic + Screen Vision seamlessly to JarvishCoreService when unmuted
+                    if (sharingOrStarting &&
+                        !pauseState.liveMuted &&
+                        !JarvishServiceBridge.isMicMuted.value &&
+                        crashAndWakeGuard.canRunVoice(context)
+                    ) {
+                        JarvishCoreService.askVoice(context)
+                    }
+                }
                 if (!JarvishServiceBridge.isCoreServiceRunning.value) {
                     crashAndWakeGuard.stopWakeMonitor()
                 }
@@ -857,6 +898,8 @@ private fun JarvishRootScreen(
         }
 
         val startLoop = {
+            JarvishServiceBridge.setMicMuted(false)
+            viewModel.setLiveMuted(false)
             voiceLoopController.setMuted(false)
             voiceLoopController.startLiveSession(
                 languageTag = uiState.voiceLanguage.localeTag,
@@ -1163,7 +1206,9 @@ private fun JarvishRootScreen(
                     },
                     onToggleMute = {
                         val willMute = !uiState.liveMuted
-                        viewModel.toggleLiveMute()
+                        // Update bridge synchronously before pausing SpeechRecognizer so services stay alive in muted state.
+                        JarvishServiceBridge.setMicMuted(willMute)
+                        viewModel.setLiveMuted(willMute)
                         voiceLoopController.setMuted(willMute)
                     },
                     onToggleScreenShare = {
@@ -1179,6 +1224,8 @@ private fun JarvishRootScreen(
                     onToggleSpeaker = viewModel::toggleLiveSpeaker,
                     onEndCall = {
                         voiceLoopController.stopLoop()
+                        JarvishServiceBridge.setMicMuted(false)
+                        viewModel.setLiveMuted(false)
                         if (uiState.liveScreenShareActive) {
                             JarvishScreenCaptureService.stop(context)
                         }

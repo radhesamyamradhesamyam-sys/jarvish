@@ -49,10 +49,13 @@ class JarvishVoiceLoopController(
     private var isSingleDictationMode = false
     private var currentLanguageTag = "hi-IN"
     private var isDestroyed = false
+    private var yieldedToAnotherOwner = false
     private var consecutiveSilentRetries = 0
+    private var consecutiveBusyRetries = 0
+    private var pendingRecreateRunnable: Runnable? = null
 
     private val restartListeningRunnable = Runnable {
-        if (!isDestroyed && isLoopActive && !isMuted && !tts.isSpeaking()) {
+        if (!isDestroyed && !yieldedToAnotherOwner && isLoopActive && !isMuted && !tts.isSpeaking()) {
             startSpeechRecognizerInternal()
         }
     }
@@ -78,10 +81,10 @@ class JarvishVoiceLoopController(
 
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
-                    if (utteranceId.startsWith("stream_part_")) return
+                    if (isIgnoredInternalUtterance(utteranceId)) return
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
-                    if (isLoopActive && autoListenLoopEnabled && !isMuted) {
+                    if (!yieldedToAnotherOwner && isLoopActive && autoListenLoopEnabled && !isMuted) {
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
@@ -92,10 +95,10 @@ class JarvishVoiceLoopController(
 
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
-                    if (utteranceId.startsWith("stream_part_")) return
+                    if (isIgnoredInternalUtterance(utteranceId)) return
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
-                    if (isLoopActive && autoListenLoopEnabled && !isMuted) {
+                    if (!yieldedToAnotherOwner && isLoopActive && autoListenLoopEnabled && !isMuted) {
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
@@ -129,14 +132,29 @@ class JarvishVoiceLoopController(
     }
 
     fun setMuted(muted: Boolean) {
+        val wasMuted = isMuted
         isMuted = muted
         if (muted) {
             mainHandler.removeCallbacks(restartListeningRunnable)
+            cancelPendingRecreate()
             stopSpeechRecognizerOnly()
+            // Keep Live session, TTS, and active call audio alive — pause ONLY the microphone.
             if (!tts.isSpeaking()) callbacks.onIdle()
-        } else if (isLoopActive && autoListenLoopEnabled && !tts.isSpeaking()) {
-            scheduleRestartListening(delayMs = 150L)
+        } else if (wasMuted && isLoopActive && !yieldedToAnotherOwner && !tts.isSpeaking()) {
+            scheduleRestartListening(delayMs = 180L)
         }
+    }
+
+    /**
+     * Cleanly yields microphone ownership (e.g., when MainActivity moves to background
+     * during Screen Share and JarvishCoreService takes over hands-free listening).
+     */
+    fun pauseForHandoff() {
+        yieldedToAnotherOwner = true
+        mainHandler.removeCallbacks(restartListeningRunnable)
+        cancelPendingRecreate()
+        stopSpeechRecognizerOnly()
+        callManager.stopBargeInMonitor()
     }
 
     /**
@@ -150,8 +168,11 @@ class JarvishVoiceLoopController(
     ) {
         if (isDestroyed) return
         setLanguageTag(languageTag)
+        yieldedToAnotherOwner = false
         isLoopActive = true
         isSingleDictationMode = false
+        consecutiveSilentRetries = 0
+        consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
         tts.setVoiceCallMode(true)
         callManager.enterCallMode(
@@ -173,9 +194,12 @@ class JarvishVoiceLoopController(
     fun startSingleDictation(languageTag: String) {
         if (isDestroyed) return
         setLanguageTag(languageTag)
+        yieldedToAnotherOwner = false
+        isMuted = false
         isLoopActive = false
         isSingleDictationMode = true
         consecutiveSilentRetries = 0
+        consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
         tts.stop()
         callManager.suppressSystemBeeps()
@@ -188,6 +212,9 @@ class JarvishVoiceLoopController(
      */
     fun bargeInAndListen() {
         if (isDestroyed) return
+        yieldedToAnotherOwner = false
+        consecutiveSilentRetries = 0
+        consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
         callManager.stopBargeInMonitor()
         tts.interruptImmediately()
@@ -257,8 +284,11 @@ class JarvishVoiceLoopController(
     fun stopLoop() {
         isLoopActive = false
         isSingleDictationMode = false
+        yieldedToAnotherOwner = false
         consecutiveSilentRetries = 0
+        consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
+        cancelPendingRecreate()
         callManager.stopBargeInMonitor()
         stopSpeechRecognizerOnly()
         tts.stop()
@@ -270,13 +300,26 @@ class JarvishVoiceLoopController(
     fun stopSingleDictation() {
         isSingleDictationMode = false
         consecutiveSilentRetries = 0
+        consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
+        cancelPendingRecreate()
         stopSpeechRecognizerOnly()
         callManager.restoreSystemBeepsIfNotInCall()
         callbacks.onIdle()
     }
 
+    private fun isIgnoredInternalUtterance(utteranceId: String): Boolean =
+        utteranceId.startsWith("stream_part_") ||
+            utteranceId.contains(JarvishTextToSpeech.SEG_MARKER) ||
+            utteranceId.contains(JarvishTextToSpeech.PAUSE_MARKER)
+
+    private fun cancelPendingRecreate() {
+        pendingRecreateRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingRecreateRunnable = null
+    }
+
     private fun scheduleRestartListening(delayMs: Long = AUTO_RESTART_DELAY_MS) {
+        if (yieldedToAnotherOwner || isDestroyed) return
         mainHandler.removeCallbacks(restartListeningRunnable)
         mainHandler.postDelayed(restartListeningRunnable, delayMs)
     }
@@ -286,22 +329,52 @@ class JarvishVoiceLoopController(
             mainHandler.post { startSpeechRecognizerInternal() }
             return
         }
-        if (isDestroyed) return
+        if (isDestroyed || yieldedToAnotherOwner || (isMuted && !isSingleDictationMode)) return
         if (!isRecognitionAvailable()) {
             callbacks.onError("Speech recognition is not available on this device.")
             return
         }
         callManager.stopBargeInMonitor()
+        cancelPendingRecreate()
+
+        val hadActiveRecognizer = speechRecognizer != null
         stopSpeechRecognizerOnly()
         com.example.services.JarvishServiceBridge.claimMicrophoneOwner(micOwnerId) {
+            // Another controller (e.g., JarvishCoreService or MainActivity) claimed the mic:
+            // yield cleanly and cancel our pending restart timers so we never ping-pong.
+            yieldedToAnotherOwner = true
+            mainHandler.removeCallbacks(restartListeningRunnable)
+            cancelPendingRecreate()
             stopSpeechRecognizerOnly()
         }
 
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(appContext)
+        if (hadActiveRecognizer) {
+            // Brief audio-HAL release cooldown prevents ERROR_RECOGNIZER_BUSY on Samsung/Xiaomi/Realme/Pixel
+            val recreateTask = Runnable {
+                pendingRecreateRunnable = null
+                if (!isDestroyed && !yieldedToAnotherOwner && (!isMuted || isSingleDictationMode) && !tts.isSpeaking()) {
+                    createAndStartRecognizer()
+                }
+            }
+            pendingRecreateRunnable = recreateTask
+            mainHandler.postDelayed(recreateTask, RECREATE_COOLDOWN_MS)
+        } else {
+            createAndStartRecognizer()
+        }
+    }
+
+    private fun createAndStartRecognizer() {
+        if (isDestroyed || yieldedToAnotherOwner || (isMuted && !isSingleDictationMode)) return
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(appContext) }.getOrNull()
+        if (recognizer == null) {
+            callbacks.onError("Unable to initialize microphone listener.")
+            return
+        }
         recognizer.setRecognitionListener(
             object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     consecutiveSilentRetries = 0
+                    consecutiveBusyRetries = 0
                     com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                     callbacks.onListeningStarted()
                 }
@@ -327,12 +400,14 @@ class JarvishVoiceLoopController(
                 override fun onError(error: Int) {
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onRmsLevelChanged(0.10f)
-                    if (isDestroyed) return
+                    if (isDestroyed || yieldedToAnotherOwner) return
                     val isNoMatchOrTimeout = error == SpeechRecognizer.ERROR_NO_MATCH ||
                         error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
 
+                    // Always tear down the errored recognizer instance before scheduling a clean retry
+                    stopSpeechRecognizerOnly()
+
                     if (isLoopActive && autoListenLoopEnabled && !isMuted && isNoMatchOrTimeout) {
-                        // Gradual backoff prevents tight restart loops ("dri-dri" / CPU churn)
                         consecutiveSilentRetries = (consecutiveSilentRetries + 1).coerceAtMost(5)
                         val delay = (AUTO_RESTART_DELAY_MS + consecutiveSilentRetries * 180L).coerceAtMost(1200L)
                         scheduleRestartListening(delayMs = delay)
@@ -346,10 +421,24 @@ class JarvishVoiceLoopController(
                         return
                     }
 
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        isLoopActive = false
+                        callbacks.onError("Microphone permission required.")
+                        return
+                    }
+
                     if (isLoopActive && autoListenLoopEnabled && !isMuted) {
                         callbacks.onError(null)
-                        val busyDelay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 900L else 650L
+                        val busyDelay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_AUDIO) {
+                            consecutiveBusyRetries = (consecutiveBusyRetries + 1).coerceAtMost(4)
+                            (700L + consecutiveBusyRetries * 250L).coerceAtMost(1600L)
+                        } else {
+                            650L
+                        }
                         scheduleRestartListening(delayMs = busyDelay)
+                    } else if (isMuted) {
+                        // Mic is muted intentionally; keep session & call audio alive in idle state.
+                        callbacks.onIdle()
                     } else {
                         callManager.restoreSystemBeepsIfNotInCall()
                         callbacks.onIdle()
@@ -360,14 +449,19 @@ class JarvishVoiceLoopController(
                     callbacks.onRmsLevelChanged(0f)
                     val recognized = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        ?.firstOrNull()
+                        ?.firstOrNull { !it.isNullOrBlank() }
                         ?.trim()
                         .orEmpty()
 
+                    // Release recognizer right away so Gemini Vision / Screen Share never fights the mic while thinking
+                    stopSpeechRecognizerOnly()
+
                     if (recognized.isNotEmpty()) {
                         isSingleDictationMode = false
+                        consecutiveSilentRetries = 0
+                        consecutiveBusyRetries = 0
                         callbacks.onFinalTranscript(recognized)
-                    } else if (isLoopActive && autoListenLoopEnabled && !isMuted) {
+                    } else if (!yieldedToAnotherOwner && isLoopActive && autoListenLoopEnabled && !isMuted) {
                         scheduleRestartListening()
                     } else {
                         isSingleDictationMode = false
@@ -392,10 +486,15 @@ class JarvishVoiceLoopController(
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, appContext.packageName)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLanguageTag)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentLanguageTag)
+            putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, false)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1200L)
         }
 
         speechRecognizer = recognizer
@@ -444,5 +543,6 @@ class JarvishVoiceLoopController(
     companion object {
         private const val TAG = "JarvishVoiceLoop"
         const val AUTO_RESTART_DELAY_MS = 300L
+        private const val RECREATE_COOLDOWN_MS = 120L
     }
 }

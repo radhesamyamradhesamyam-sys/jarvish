@@ -78,6 +78,7 @@ class JarvishApp : Application() {
             context = this,
             settingsManager = settingsManager,
             pcLink = pcLink,
+            geminiBrain = geminiBrain,
         )
     }
 
@@ -120,8 +121,47 @@ class JarvishApp : Application() {
         com.example.ai.JarvishVisionAnalyzer(this)
     }
 
+    val dataEngine: com.example.ai.JarvishDataEngine by lazy {
+        com.example.ai.JarvishDataEngine(this)
+    }
+
+    val localBrain: com.example.ai.JarvishLocalBrain by lazy {
+        com.example.ai.JarvishLocalBrain(this, settingsManager)
+    }
+
     val geminiBrain: com.example.core.JarvishGeminiBrain by lazy {
-        com.example.core.JarvishGeminiBrain(this)
+        com.example.core.JarvishGeminiBrain(
+            context = this,
+            webLookupFallback = webLookupClient,
+            dataEngine = dataEngine,
+        )
+    }
+
+    val backgroundProjectWorker: com.example.automation.JarvishBackgroundProjectWorker by lazy {
+        com.example.automation.JarvishBackgroundProjectWorker(
+            context = this,
+            geminiBrain = geminiBrain,
+        )
+    }
+
+    val autonomousWorkflowRunner: com.example.automation.JarvishAutonomousWorkflowRunner by lazy {
+        com.example.automation.JarvishAutonomousWorkflowRunner(
+            context = this,
+            appHelper = appAndBuildHelper,
+        )
+    }
+
+    val neuralMesh: com.example.neural.JarvishNeuralMesh by lazy {
+        com.example.neural.JarvishNeuralMesh(this)
+    }
+
+    val n8nEngine: com.example.neural.JarvishN8nWorkflowEngine by lazy {
+        com.example.neural.JarvishN8nWorkflowEngine(
+            context = this,
+            neuralMesh = neuralMesh,
+            backgroundWorker = backgroundProjectWorker,
+            workflowRunner = autonomousWorkflowRunner,
+        )
     }
 
     val knowledgeBase: com.example.brain.JarvishKnowledgeBase by lazy {
@@ -134,6 +174,35 @@ class JarvishApp : Application() {
             geminiBrain = geminiBrain,
             firebaseProjectId = "", // Optional: set your Firebase Project ID for REST cloud sync
             knowledgeBase = knowledgeBase,
+        )
+    }
+
+    val microCluster: com.example.server.JarvishMicroCluster by lazy {
+        com.example.server.JarvishMicroCluster(
+            localBrain = localBrain,
+            dataEngine = dataEngine,
+            knowledgeBase = knowledgeBase,
+            neuralMesh = neuralMesh,
+        )
+    }
+
+    val botIdManager: com.example.bot.JarvishBotIdManager by lazy {
+        com.example.bot.JarvishBotIdManager(
+            context = this,
+            knowledgeBase = knowledgeBase,
+            neuralMesh = neuralMesh,
+            microClusterProvider = { microCluster },
+        )
+    }
+
+    val localApiServer: com.example.server.JarvishLocalApiServer by lazy {
+        com.example.server.JarvishLocalApiServer(
+            context = this,
+            microCluster = microCluster,
+            neuralMesh = neuralMesh,
+            n8nEngine = n8nEngine,
+            backgroundWorker = backgroundProjectWorker,
+            botIdManager = botIdManager,
         )
     }
 
@@ -159,6 +228,21 @@ class JarvishApp : Application() {
             projectHub = projectHub,
             screenActionPipeline = screenActionPipeline,
             enterpriseMemoryHub = enterpriseMemoryHub,
+            localBrain = localBrain,
+            dataEngine = dataEngine,
+            backgroundProjectWorker = backgroundProjectWorker,
+            autonomousWorkflowRunner = autonomousWorkflowRunner,
+            neuralMesh = neuralMesh,
+            n8nEngine = n8nEngine,
+            microCluster = microCluster,
+            localApiServer = localApiServer,
+            botIdManager = botIdManager,
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        localApiServer.start()
+        botIdManager.initialize()
     }
 }

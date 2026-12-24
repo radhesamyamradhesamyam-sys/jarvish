@@ -610,6 +610,21 @@ class JarvishSmartBrain(
                 cleaned == "तुम क्या कर सकते हो" ||
                 cleaned == "तुम्हारा नाम क्या है" -> IDENTITY_REPLY
 
+            // Smart coding clarification when language/feature isn't specified yet
+            (cleaned == "mujhe code chahiye" ||
+                cleaned == "code chahiye" ||
+                cleaned == "code likho" ||
+                cleaned == "code likh do" ||
+                cleaned == "code banao" ||
+                cleaned == "give me code" ||
+                cleaned == "write code" ||
+                cleaned == "need code" ||
+                cleaned == "i need code" ||
+                cleaned == "coding karni hai" ||
+                cleaned == "मुझे कोड चाहिए" ||
+                cleaned == "कोड चाहिए") ->
+                "Bilkul Boss, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
+
             // Jokes & fun
             cleaned.contains("joke") ||
                 cleaned.contains("chutkula") ||
@@ -1226,10 +1241,18 @@ class JarvishSmartBrain(
         val isClick = lower.startsWith("click ") ||
             lower.startsWith("tap ") ||
             lower.startsWith("click karo ") ||
+            lower.startsWith("क्लिक ") ||
+            lower.startsWith("टैप ") ||
             lower.endsWith(" par click karo") ||
             lower.endsWith(" pe click karo") ||
             lower.endsWith(" par tap karo") ||
-            lower.endsWith(" pe tap karo")
+            lower.endsWith(" pe tap karo") ||
+            lower.endsWith(" par dabao") ||
+            lower.endsWith(" pe dabao") ||
+            lower.endsWith(" पर क्लिक करो") ||
+            lower.endsWith(" पर टैप करो") ||
+            lower.endsWith(" पर दबाओ") ||
+            lower.endsWith(" दबाओ")
 
         val isType = lower.startsWith("type ") ||
             lower.startsWith("type karo ") ||
@@ -1410,9 +1433,17 @@ class JarvishSmartBrain(
             lower.endsWith(" pe click karo") -> trimmed.dropLast(" pe click karo".length).trim()
             lower.endsWith(" par tap karo") -> trimmed.dropLast(" par tap karo".length).trim()
             lower.endsWith(" pe tap karo") -> trimmed.dropLast(" pe tap karo".length).trim()
+            lower.endsWith(" par dabao") -> trimmed.dropLast(" par dabao".length).trim()
+            lower.endsWith(" pe dabao") -> trimmed.dropLast(" pe dabao".length).trim()
+            lower.endsWith(" पर क्लिक करो") -> trimmed.dropLast(" पर क्लिक करो".length).trim()
+            lower.endsWith(" पर टैप करो") -> trimmed.dropLast(" पर टैप करो".length).trim()
+            lower.endsWith(" पर दबाओ") -> trimmed.dropLast(" पर दबाओ".length).trim()
+            lower.endsWith(" दबाओ") -> trimmed.dropLast(" दबाओ".length).trim()
             lower.startsWith("click karo ") -> trimmed.substring("click karo ".length).trim()
             lower.startsWith("click ") -> trimmed.substring("click ".length).trim()
             lower.startsWith("tap ") -> trimmed.substring("tap ".length).trim()
+            lower.startsWith("क्लिक ") -> trimmed.substring("क्लिक ".length).trim()
+            lower.startsWith("टैप ") -> trimmed.substring("टैप ".length).trim()
             else -> ""
         }.trim('"', '\'')
     }
@@ -1517,15 +1548,15 @@ class JarvishSmartBrain(
         private const val ASCII_VOWELS = "aeiouy"
 
         const val GREETING_REPLY =
-            "Ji Sir, main bilkul taiyar hoon. Bataiye aaj kya kaam karna hai?"
+            "Ji Sir, JARVIS hazir hai. Bataiye aaj kya mission hai?"
         const val IDENTITY_REPLY =
-            "Main Jarvish hoon Sir, aapka personal AI assistant—main aapke apps, screen, aur sawaalon ko handle kar sakta hoon."
+            "Main JARVIS hoon Sir, aapka personal AI assistant — apps, research, coding aur automation ke liye ready."
         const val THANKS_REPLY =
             "Always at your service, Sir."
         const val CLARIFY_PROMPT =
-            "Sir, thoda aur clear bataiye—aap kis baare mein poochh rahe hain?"
+            "Ji Sir, thoda hint aur de dein — kaunsa kaam ya topic handle karna hai?"
         const val EXACT_INFO_NOT_FOUND_REPLY =
-            "Boss, internet check karke ek second mein dubara puchiye — Advance Mode live jawab dene ke liye ready hai."
+            "Ji Boss, is topic par exact summary abhi nahi mili. Naam ya context thoda specific batayein, main turant nikaal kar dunga."
 
         private val JARVIS_JOKES = listOf(
             "Sir, programmer ka sabse bada darr kya hota hai? Light chali jaana bina Ctrl+S dabaye!",

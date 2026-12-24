@@ -10,17 +10,37 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.UshaSystemPermissions
 import com.example.util.JarvishClipboardHelper
+import java.util.Locale
+
+/**
+ * Represents a single visible interactive UI element on the active screen
+ * with normalized (0..1) center coordinates for human-like tapping.
+ */
+data class ScreenElement(
+    val label: String,
+    val role: String,
+    val normX: Float,
+    val normY: Float,
+    val bounds: Rect,
+    val isClickable: Boolean,
+    val isEditable: Boolean,
+    val isScrollable: Boolean,
+)
 
 /**
  * Autonomous screen-control AccessibilityService for Jarvish:
  * - Simultaneous 2-to-5 finger multi-touch taps, holds, and swipes via GestureDescription.
+ * - Multi-window human-like UI element clicking with Hindi/Hinglish/English synonym matching.
+ * - Live normalized interactive screen map for precision Gemini Vision targeting.
  * - Visible URL detection (http/https), Clipboard copy, and safe direct link opening.
- * - Auto-click via `findAccessibilityNodeInfosByText` and text/code injection via `ACTION_SET_TEXT`.
+ * - Text/code injection via `ACTION_SET_TEXT`.
  */
 class JarvishAccessibilityService : AccessibilityService() {
 
@@ -49,21 +69,170 @@ class JarvishAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val restorePassThroughRunnable = Runnable {
+        JarvishServiceBridge.setOverlayPassThrough(false)
+    }
+
+    /**
+     * Returns the package name of the currently active external app window (e.g., com.google.android.youtube).
+     */
+    fun getCurrentForegroundPackage(): String? = runCatching {
+        rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    /**
+     * True when the user is currently viewing another app outside [ownPackage].
+     */
+    fun isInsideExternalApp(ownPackage: String): Boolean {
+        val pkg = getCurrentForegroundPackage() ?: return false
+        return pkg != ownPackage && pkg != "com.android.systemui"
+    }
+
+    /**
+     * Collects all interactive window roots (active app window + dialogs/bottom sheets/popups/menus).
+     */
+    private fun collectAllRoots(): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>(4)
+        rootInActiveWindow?.let { roots.add(it) }
+        runCatching {
+            val activeWindows = windows
+            if (!activeWindows.isNullOrEmpty()) {
+                for (win in activeWindows) {
+                    val r = win.root ?: continue
+                    val pkg = r.packageName?.toString().orEmpty()
+                    if (pkg == packageName) continue // skip Jarvish's own floating overlay window
+                    if (roots.none { it == r }) {
+                        roots.add(r)
+                    }
+                }
+            }
+        }
+        return roots
+    }
+
     /**
      * Collects visible text and content descriptions from the currently active external app window.
      */
     fun readScreenText(maxItems: Int = 60): List<String> {
-        val root = rootInActiveWindow ?: return emptyList()
+        val roots = collectAllRoots()
+        if (roots.isEmpty()) return emptyList()
         val collected = LinkedHashSet<String>()
-        traverseText(root, collected, maxItems)
+        for (root in roots) {
+            if (collected.size >= maxItems) break
+            traverseText(root, collected, maxItems)
+        }
         return collected.toList()
+    }
+
+    /**
+     * Extracts visible interactive UI elements (buttons, tabs, icons, links, inputs)
+     * with normalized center coordinates (0..1) so both local clicking and Gemini Vision
+     * can tap any element accurately like a human.
+     */
+    fun getInteractiveScreenElements(maxItems: Int = 55): List<ScreenElement> {
+        val roots = collectAllRoots()
+        if (roots.isEmpty()) return emptyList()
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val seenKeys = HashSet<String>()
+        val elements = ArrayList<ScreenElement>(maxItems)
+
+        for (root in roots) {
+            if (elements.size >= maxItems) break
+            collectInteractiveNodes(root, w, h, seenKeys, elements, maxItems)
+        }
+        return elements
+    }
+
+    /**
+     * Compact textual screen map listing interactive UI elements and their normalized (x, y) centers
+     * for precision Gemini Vision grounding.
+     */
+    fun formatInteractiveScreenMap(maxItems: Int = 45): String {
+        val elements = getInteractiveScreenElements(maxItems)
+        if (elements.isEmpty()) return ""
+        return buildString {
+            elements.forEachIndexed { idx, el ->
+                val cleanLabel = el.label.replace("\n", " ").take(48)
+                val xStr = String.format(Locale.US, "%.2f", el.normX)
+                val yStr = String.format(Locale.US, "%.2f", el.normY)
+                append("[$idx] \"$cleanLabel\" (${el.role}) @ ($xStr, $yStr)\n")
+            }
+        }.trim()
+    }
+
+    private fun collectInteractiveNodes(
+        node: AccessibilityNodeInfo?,
+        screenW: Float,
+        screenH: Float,
+        seenKeys: MutableSet<String>,
+        out: MutableList<ScreenElement>,
+        maxItems: Int,
+    ) {
+        if (node == null || out.size >= maxItems) return
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
+        if (visible) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val validSize = rect.width() >= 18 && rect.height() >= 18 &&
+                rect.left < screenW && rect.top < screenH &&
+                rect.right > 0 && rect.bottom > 0
+            val label = extractNodeLabel(node)
+            val interactive = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+            if (validSize && label.isNotEmpty() && interactive) {
+                val cx = (rect.exactCenterX() / screenW).coerceIn(0.01f, 0.99f)
+                val cy = (rect.exactCenterY() / screenH).coerceIn(0.01f, 0.99f)
+                val dedupKey = "${label.lowercase(Locale.ROOT)}_${(cx * 20).toInt()}_${(cy * 20).toInt()}"
+                if (seenKeys.add(dedupKey)) {
+                    val role = when {
+                        node.isEditable -> "input"
+                        node.isCheckable -> "toggle"
+                        node.className?.toString()?.contains("Tab", ignoreCase = true) == true -> "tab"
+                        else -> "btn"
+                    }
+                    out.add(
+                        ScreenElement(
+                            label = label,
+                            role = role,
+                            normX = cx,
+                            normY = cy,
+                            bounds = Rect(rect),
+                            isClickable = node.isClickable,
+                            isEditable = node.isEditable,
+                            isScrollable = node.isScrollable,
+                        ),
+                    )
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (out.size >= maxItems) break
+            collectInteractiveNodes(node.getChild(i), screenW, screenH, seenKeys, out, maxItems)
+        }
+    }
+
+    private fun extractNodeLabel(node: AccessibilityNodeInfo): String {
+        val text = node.text?.toString()?.trim().orEmpty()
+        if (text.isNotEmpty()) return text
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        if (desc.isNotEmpty()) return desc
+        val hint = node.hintText?.toString()?.trim().orEmpty()
+        if (hint.isNotEmpty()) return hint
+        // Fallback: human-readable tail of viewIdResourceName (e.g. "pivot_bar_account" -> "account")
+        val id = node.viewIdResourceName?.substringAfterLast('/')?.trim().orEmpty()
+        if (id.isNotEmpty() && !id.startsWith("view_") && id.length in 3..32) {
+            return id.replace('_', ' ').replace(Regex("([a-z])([A-Z])"), "$1 $2").trim()
+        }
+        return ""
     }
 
     /**
      * Returns all visible screen text joined into one readable string with friendly fallback messages.
      */
     fun readAllScreenText(maxItems: Int = 80): String {
-        rootInActiveWindow ?: return "Sir, abhi screen ka content access nahi ho paa raha."
+        if (collectAllRoots().isEmpty()) return "Sir, abhi screen ka content access nahi ho paa raha."
         val items = readScreenText(maxItems)
         return if (items.isEmpty()) {
             "Screen par koi padhne layak text nahi mila."
@@ -159,34 +328,149 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Clicks the first node matching the given text using `findAccessibilityNodeInfosByText`,
-     * falling back to recursive contentDescription search and a GestureDescription tap.
+     * Human-like UI element clicker across ALL interactive windows (app + dialogs + sheets + popups):
+     * 1. Expands Hindi/Hinglish/English synonyms (e.g., "profile" -> "You"/"Account"/"Me",
+     *    "setting" -> "Settings"/"Options", "bell" -> "Notifications", etc.).
+     * 2. Scores every visible candidate node (exact > starts-with > word > contains > viewId)
+     *    and prefers clickable visible elements.
+     * 3. Executes `ACTION_CLICK` when available, falling back to a real human-like `GestureDescription`
+     *    center tap with temporary floating overlay pass-through so even buttons under the Cloud Orb get clicked.
      */
     fun clickNodeByText(query: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val roots = collectAllRoots()
+        if (roots.isEmpty()) return false
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return false
 
-        val directMatches = runCatching { root.findAccessibilityNodeInfosByText(trimmed) }
-            .getOrDefault(emptyList())
-        val target = directMatches.firstOrNull()
-            ?: findMatchingNode(root, trimmed.lowercase())
-            ?: return false
+        val candidateTerms = expandClickSynonyms(trimmed)
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
 
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        var bestRect = Rect()
+
+        for (root in roots) {
+            // Fast check for direct Android text matches first
+            for (term in candidateTerms.take(4)) {
+                val direct = runCatching { root.findAccessibilityNodeInfosByText(term) }
+                    .getOrDefault(emptyList())
+                for (node in direct) {
+                    val scored = scoreCandidateNode(node, candidateTerms, w, h)
+                    if (scored.first > bestScore) {
+                        bestScore = scored.first
+                        bestNode = node
+                        bestRect = scored.second
+                    }
+                }
+            }
+            // Full deep walk across contentDescription, hintText, and viewIdResourceName
+            val deepResult = findBestMatchingNode(root, candidateTerms, w, h)
+            if (deepResult.first > bestScore && deepResult.second != null) {
+                bestScore = deepResult.first
+                bestNode = deepResult.second
+                bestRect = deepResult.third
+            }
+        }
+
+        val target = bestNode ?: return false
+        if (bestScore < MIN_CLICK_SCORE) return false
+
+        // Climb to clickable ancestor if the matched text sits inside a button/tab container
         var clickable: AccessibilityNodeInfo? = target
-        while (clickable != null && !clickable.isClickable) {
+        var depth = 0
+        while (clickable != null && !clickable.isClickable && depth < 5) {
             clickable = clickable.parent
+            depth++
         }
-        if (clickable != null && clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            return true
+
+        if (clickable != null && clickable.isClickable && clickable.isEnabled) {
+            if (runCatching { clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+                Log.i(TAG, "Clicked node via ACTION_CLICK for '$trimmed' (score=$bestScore)")
+                return true
+            }
         }
-        val rect = Rect()
-        target.getBoundsInScreen(rect)
-        return if (!rect.isEmpty) {
-            performTap(rect.exactCenterX(), rect.exactCenterY())
+
+        // Human-like center tap fallback (works on custom Compose/Flutter/YouTube/game widgets)
+        val tapRect = if (!bestRect.isEmpty) {
+            bestRect
+        } else {
+            val r = Rect()
+            (clickable ?: target).getBoundsInScreen(r)
+            r
+        }
+        return if (!tapRect.isEmpty) {
+            val cx = tapRect.exactCenterX().coerceIn(8f, w - 8f)
+            val cy = tapRect.exactCenterY().coerceIn(8f, h - 8f)
+            Log.i(TAG, "Clicked node via human tap ($cx, $cy) for '$trimmed' (score=$bestScore)")
+            performTap(cx, cy, durationMs = 85L)
         } else {
             false
         }
+    }
+
+    /**
+     * Same as [clickNodeByText] but returns the matched element label for natural confirmations.
+     */
+    fun clickNodeAndGetLabel(query: String): String? {
+        val roots = collectAllRoots()
+        if (roots.isEmpty()) return null
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return null
+
+        val candidateTerms = expandClickSynonyms(trimmed)
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = 0
+        var bestRect = Rect()
+
+        for (root in roots) {
+            val res = findBestMatchingNode(root, candidateTerms, w, h)
+            if (res.first > bestScore && res.second != null) {
+                bestScore = res.first
+                bestNode = res.second
+                bestRect = res.third
+            }
+        }
+
+        val target = bestNode ?: return null
+        if (bestScore < MIN_CLICK_SCORE) return null
+
+        val matchedLabel = extractNodeLabel(target).ifBlank { trimmed }.take(40)
+        var clickable: AccessibilityNodeInfo? = target
+        var depth = 0
+        while (clickable != null && !clickable.isClickable && depth < 5) {
+            clickable = clickable.parent
+            depth++
+        }
+
+        val ok = if (clickable != null && clickable.isClickable && clickable.isEnabled &&
+            runCatching { clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+        ) {
+            true
+        } else {
+            val tapRect = if (!bestRect.isEmpty) {
+                bestRect
+            } else {
+                val r = Rect()
+                (clickable ?: target).getBoundsInScreen(r)
+                r
+            }
+            if (!tapRect.isEmpty) {
+                performTap(
+                    tapRect.exactCenterX().coerceIn(8f, w - 8f),
+                    tapRect.exactCenterY().coerceIn(8f, h - 8f),
+                    durationMs = 85L,
+                )
+            } else {
+                false
+            }
+        }
+        return if (ok) matchedLabel else null
     }
 
     /**
@@ -194,16 +478,42 @@ class JarvishAccessibilityService : AccessibilityService() {
      * matching [fieldHint] via `ACTION_SET_TEXT`.
      */
     fun typeTextInFocusedOrMatchingField(text: String, fieldHint: String? = null): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        val target = focused?.takeIf { it.isEditable }
-            ?: findEditableNode(root, fieldHint?.lowercase())
-            ?: return false
+        val roots = collectAllRoots()
+        if (roots.isEmpty()) return false
+        val hintLower = fieldHint?.trim()?.lowercase(Locale.ROOT)
+        var target: AccessibilityNodeInfo? = null
+        for (root in roots) {
+            val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+            if (focused != null && focused.isEditable) {
+                target = focused
+                break
+            }
+            val found = findEditableNode(root, hintLower)
+            if (found != null) {
+                target = found
+                break
+            }
+        }
+        val editNode = target ?: return false
+
+        // Click & focus first so Compose/Flutter/WebView editors attach their input connection
+        runCatching { editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) }
+        runCatching { editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
 
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (runCatching { editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }.getOrDefault(false)) {
+            return true
+        }
+
+        // Reliable fallback for animation apps, WebViews, and custom editors: Clipboard + ACTION_PASTE
+        return runCatching {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            JarvishClipboardHelper.markInternalCopy(text)
+            cm.setPrimaryClip(ClipData.newPlainText("Jarvish Input", text))
+            editNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        }.getOrDefault(false)
     }
 
     fun clickByText(targetText: String): Boolean = clickNodeByText(targetText)
@@ -238,6 +548,37 @@ class JarvishAccessibilityService : AccessibilityService() {
         return performMultiTouchGesture(listOf(path to 320L))
     }
 
+    /**
+     * Slide / "SLATYED" navigation helper: swipes directional edges or opens the app drawer
+     * when a direct button tap is unavailable or blocked.
+     */
+    fun slideDirection(direction: String, durationMs: Long = 320L): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        return when (direction.trim().lowercase(Locale.ROOT)) {
+            "left" -> swipe(w * 0.85f, h * 0.50f, w * 0.15f, h * 0.50f, durationMs)
+            "right" -> swipe(w * 0.15f, h * 0.50f, w * 0.85f, h * 0.50f, durationMs)
+            "up", "drawer" -> swipe(w * 0.50f, h * 0.82f, w * 0.50f, h * 0.22f, durationMs)
+            "down" -> swipe(w * 0.50f, h * 0.22f, w * 0.50f, h * 0.82f, durationMs)
+            "edge_left" -> swipe(10f, h * 0.50f, w * 0.65f, h * 0.50f, durationMs)
+            "edge_right" -> swipe(w - 10f, h * 0.50f, w * 0.35f, h * 0.50f, durationMs)
+            "recents" -> swipe(w * 0.50f, h * 0.96f, w * 0.50f, h * 0.48f, 480L)
+            else -> swipe(w * 0.50f, h * 0.80f, w * 0.50f, h * 0.25f, durationMs)
+        }
+    }
+
+    /**
+     * Smoothly exits the current foreground app (Home), optionally sliding up the app drawer.
+     */
+    fun exitCurrentAppAndSlideDrawer(openDrawer: Boolean = true): Boolean {
+        val wentHome = performHome()
+        if (wentHome && openDrawer) {
+            mainHandler.postDelayed({ slideDirection("drawer", 340L) }, 380L)
+        }
+        return wentHome
+    }
+
     fun performBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
 
     fun performHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
@@ -252,8 +593,12 @@ class JarvishAccessibilityService : AccessibilityService() {
      * Dispatches a single tap gesture at screen coordinates (x, y).
      */
     fun performTap(x: Float, y: Float, durationMs: Long = 90L): Boolean {
-        val path = Path().apply { moveTo(x, y) }
-        return performMultiTouchGesture(listOf(path to durationMs))
+        val path = Path().apply {
+            moveTo(x, y)
+            // Micro-line avoids zero-length Path drops on Samsung/Xiaomi/Realme/Pixel dispatchers
+            lineTo(x + 0.5f, y + 0.5f)
+        }
+        return performMultiTouchGesture(listOf(path to durationMs.coerceAtLeast(35L)))
     }
 
     fun tapAt(x: Float, y: Float, durationMs: Long = 90L): Boolean =
@@ -291,8 +636,13 @@ class JarvishAccessibilityService : AccessibilityService() {
     ): Boolean {
         val clampedPoints = points.take(MAX_SIMULTANEOUS_FINGERS)
         if (clampedPoints.isEmpty()) return false
+        val safeDur = durationMs.coerceIn(35L, 10_000L)
         val strokes = clampedPoints.map { (x, y) ->
-            Path().apply { moveTo(x, y) } to durationMs.coerceIn(20L, 10_000L)
+            Path().apply {
+                moveTo(x, y)
+                // Tiny sub-pixel move guarantees every finger registers as a distinct touch down+up
+                lineTo(x + 0.5f, y + 0.5f)
+            } to safeDur
         }
         return performMultiTouchGesture(strokes)
     }
@@ -363,16 +713,54 @@ class JarvishAccessibilityService : AccessibilityService() {
     /**
      * Executes simultaneous multi-touch strokes via GestureDescription.
      * Supports 1..5 concurrent fingers via StrokeDescription paths.
+     * Temporarily sets the floating Cloud Orb pass-through so taps pass cleanly
+     * straight to any button located underneath the orb.
      */
     fun performMultiTouchGesture(strokes: List<Pair<Path, Long>>): Boolean {
         if (strokes.isEmpty()) return false
         val builder = GestureDescription.Builder()
+        var maxDurationMs = 90L
         strokes.take(MAX_SIMULTANEOUS_FINGERS).forEach { (path, durationMs) ->
+            val safeDur = durationMs.coerceAtLeast(20L)
+            if (safeDur > maxDurationMs) maxDurationMs = safeDur
             builder.addStroke(
-                GestureDescription.StrokeDescription(path, 0L, durationMs.coerceAtLeast(1L)),
+                GestureDescription.StrokeDescription(path, 0L, safeDur),
             )
         }
-        return dispatchGesture(builder.build(), null, null)
+        val gesture = builder.build()
+
+        // Always toggle pass-through and dispatch on the Main Looper for cross-ROM reliability
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post {
+                dispatchWithPassThrough(gesture, maxDurationMs)
+            }
+            return true
+        }
+        return dispatchWithPassThrough(gesture, maxDurationMs)
+    }
+
+    private fun dispatchWithPassThrough(gesture: GestureDescription, maxDurationMs: Long): Boolean {
+        mainHandler.removeCallbacks(restorePassThroughRunnable)
+        JarvishServiceBridge.setOverlayPassThrough(true)
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                mainHandler.postDelayed(restorePassThroughRunnable, 60L)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                mainHandler.postDelayed(restorePassThroughRunnable, 40L)
+            }
+        }
+        val dispatched = runCatching {
+            dispatchGesture(gesture, callback, mainHandler)
+        }.getOrDefault(false)
+        if (!dispatched) {
+            JarvishServiceBridge.setOverlayPassThrough(false)
+        } else {
+            // Failsafe restore in case a vendor ROM swallows the gesture callback
+            mainHandler.postDelayed(restorePassThroughRunnable, maxDurationMs + 340L)
+        }
+        return dispatched
     }
 
     private fun isSafeWebUrl(url: String): Boolean {
@@ -381,15 +769,108 @@ class JarvishAccessibilityService : AccessibilityService() {
         return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
     }
 
-    private fun findMatchingNode(node: AccessibilityNodeInfo, query: String): AccessibilityNodeInfo? {
-        val text = node.text?.toString()?.lowercase().orEmpty()
-        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-        if (text.contains(query) || desc.contains(query)) return node
+    private fun expandClickSynonyms(rawQuery: String): List<String> {
+        val lower = rawQuery.trim().lowercase(Locale.ROOT)
+        val ordered = LinkedHashSet<String>()
+        ordered.add(lower)
+        // Strip common filler words inside target names ("my profile" -> "profile", "the settings" -> "settings")
+        val stripped = lower
+            .replace(Regex("^(?:my|the|a|an|mera|meri|apna|apni|is|ye|yeh|woh|wo)\\s+"), "")
+            .replace(Regex("\\s+(?:button|icon|tab|option|menu|link|section|page|बटन|आइकन|टैब|ऑप्शन)$"), "")
+            .trim()
+        if (stripped.isNotEmpty()) ordered.add(stripped)
+
+        for ((keys, synonyms) in CLICK_SYNONYM_GROUPS) {
+            if (keys.any { k -> lower == k || stripped == k || lower.contains(k) }) {
+                ordered.addAll(synonyms)
+            }
+        }
+        return ordered.toList()
+    }
+
+    private fun scoreCandidateNode(
+        node: AccessibilityNodeInfo,
+        terms: List<String>,
+        screenW: Float,
+        screenH: Float,
+    ): Pair<Int, Rect> {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty || rect.width() < 8 || rect.height() < 8) return 0 to rect
+        if (rect.right <= 0 || rect.bottom <= 0 || rect.left >= screenW || rect.top >= screenH) {
+            return 0 to rect
+        }
+        val visible = runCatching { node.isVisibleToUser }.getOrDefault(true)
+        if (!visible) return 0 to rect
+
+        val text = node.text?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val hint = node.hintText?.toString()?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val idTail = node.viewIdResourceName?.substringAfterLast('/')
+            ?.replace('_', ' ')
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            .orEmpty()
+
+        var best = 0
+        for ((idx, term) in terms.withIndex()) {
+            if (term.isEmpty()) continue
+            val primaryBonus = if (idx == 0) 20 else if (idx == 1) 12 else 0
+            val candidateScore = when {
+                text == term || desc == term -> 120 + primaryBonus
+                hint == term -> 105 + primaryBonus
+                idTail == term -> 95 + primaryBonus
+                text.startsWith("$term ") || desc.startsWith("$term ") -> 92 + primaryBonus
+                hasWholeWordMatch(text, term) || hasWholeWordMatch(desc, term) -> 85 + primaryBonus
+                (term.length >= 3) && (text.contains(term) || desc.contains(term)) -> 70 + primaryBonus
+                (term.length >= 3) && (hint.contains(term) || idTail.contains(term)) -> 55 + primaryBonus
+                else -> 0
+            }
+            if (candidateScore > best) best = candidateScore
+        }
+        if (best == 0) return 0 to rect
+
+        // Prefer directly clickable nodes & avoid huge full-screen containers
+        var finalScore = best
+        if (node.isClickable) finalScore += 18
+        if (node.isEnabled) finalScore += 5
+        val areaRatio = (rect.width().toFloat() * rect.height().toFloat()) / (screenW * screenH)
+        if (areaRatio > 0.65f) finalScore -= 45
+        else if (areaRatio in 0.001f..0.18f) finalScore += 8
+        return finalScore to rect
+    }
+
+    private fun hasWholeWordMatch(haystack: String, needle: String): Boolean {
+        if (haystack.isEmpty() || needle.isEmpty()) return false
+        val idx = haystack.indexOf(needle)
+        if (idx == -1) return false
+        val beforeOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+        val endIdx = idx + needle.length
+        val afterOk = endIdx >= haystack.length || !haystack[endIdx].isLetterOrDigit()
+        return beforeOk && afterOk
+    }
+
+    private fun findBestMatchingNode(
+        node: AccessibilityNodeInfo,
+        terms: List<String>,
+        screenW: Float,
+        screenH: Float,
+    ): Triple<Int, AccessibilityNodeInfo?, Rect> {
+        val (myScore, myRect) = scoreCandidateNode(node, terms, screenW, screenH)
+        var bestScore = myScore
+        var bestNode: AccessibilityNodeInfo? = if (myScore > 0) node else null
+        var bestRect = myRect
+
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            findMatchingNode(child, query)?.let { return it }
+            val childRes = findBestMatchingNode(child, terms, screenW, screenH)
+            if (childRes.first > bestScore) {
+                bestScore = childRes.first
+                bestNode = childRes.second
+                bestRect = childRes.third
+            }
         }
-        return null
+        return Triple(bestScore, bestNode, bestRect)
     }
 
     private fun findEditableNode(
@@ -421,9 +902,53 @@ class JarvishAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "JarvishAccessibility"
         private const val MAX_SIMULTANEOUS_FINGERS = 5
+        private const val MIN_CLICK_SCORE = 55
         private val URL_REGEX = Regex(
             "(?:https?://)?(?:www\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?:com|in|org|net|io|co|gov|edu|ai|app)(?:/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]*)?",
             RegexOption.IGNORE_CASE,
+        )
+
+        private val CLICK_SYNONYM_GROUPS: List<Pair<List<String>, List<String>>> = listOf(
+            listOf("profile", "प्रोफाइल", "प्रोफ़ाइल", "account", "अकाउंट", "channel", "चैनल", "you tab", "my account") to
+                listOf("you", "profile", "account", "me", "my account", "channel", "avatar", "switch account", "signed in", "आप", "प्रोफ़ाइल", "खाता"),
+            listOf("setting", "settings", "सेटिंग", "सेटिंग्स", "preferences") to
+                listOf("settings", "setting", "options", "preferences", "app settings", "सेटिंग्स", "सेटिंग", "विकल्प"),
+            listOf("search", "सर्च", "khoj", "khojo", "find") to
+                listOf("search", "explore", "find", "खोजें", "सर्च"),
+            listOf("notification", "notifications", "bell", "घंटी", "नोटिफिकेशन", "alerts") to
+                listOf("notifications", "notification", "alerts", "activity", "bell", "सूचना", "नोटिफिकेशन"),
+            listOf("home", "होम") to listOf("home", "होम"),
+            listOf("shorts", "शॉर्ट्स", "reels", "रील्स") to listOf("shorts", "reels", "शॉर्ट्स", "रील्स"),
+            listOf("subscriptions", "subscription", "सब्सक्रिप्शन") to listOf("subscriptions", "subscription", "following", "सब्सक्रिप्शन"),
+            listOf("subscribe", "सब्सक्राइब", "follow") to listOf("subscribe", "follow", "सब्सक्राइब"),
+            listOf("like", "लाइक") to listOf("like", "like this video", "पसंद", "लाइक"),
+            listOf("dislike", "डिसलाइक") to listOf("dislike", "dislike this video"),
+            listOf("comment", "comments", "कमेंट") to listOf("comments", "comment", "add a comment", "टिप्पणी", "कमेंट"),
+            listOf("share", "शेयर") to listOf("share", "शेयर"),
+            listOf("download", "डाउनलोड") to listOf("download", "save", "डाउनलोड"),
+            listOf("menu", "more", "three dot", "3 dot", "मेनू", "डॉट", "options") to
+                listOf("more options", "more actions", "action menu", "more", "menu", "navigation", "अधिक विकल्प", "मेनू"),
+            listOf("create", "plus", "upload", "प्लस") to listOf("create", "add", "upload", "new", "बनाएं"),
+            listOf("close", "dismiss", "cancel", "बंद", "कैंसल") to listOf("close", "dismiss", "cancel", "not now", "बंद करें"),
+            listOf("library", "लाइब्रेरी") to listOf("library", "you", "saved", "history"),
+            listOf("history", "हिस्ट्री", "इतिहास") to listOf("history", "इतिहास"),
+            listOf("play", "प्ले", "चलाओ") to listOf("play", "play video", "चलाएं"),
+            listOf("pause", "पॉज़", "रोको") to listOf("pause", "रोकें"),
+            listOf("skip", "स्किप") to listOf("skip", "skip ad", "skip ads"),
+            listOf("order", "buy", "ऑर्डर") to listOf("order now", "order", "buy now", "buy", "shop now"),
+            listOf("sign in", "login", "लॉगिन") to listOf("sign in", "log in", "login"),
+            listOf("mute", "unmute", "म्यूट", "sound") to listOf("mute", "unmute", "sound", "volume"),
+            listOf("captions", "subtitle", "cc") to listOf("captions", "subtitles", "cc", "turn on captions"),
+            listOf("fullscreen", "full screen") to listOf("enter fullscreen", "full screen", "fullscreen"),
+            listOf("posts", "पोस्ट") to listOf("posts", "community"),
+            listOf("podcasts", "पॉडकास्ट") to listOf("podcasts"),
+            listOf("music", "म्यूजिक") to listOf("music", "संगीत"),
+            listOf("live", "लाइव") to listOf("live", "लाइव"),
+            listOf("edit", "एडिट") to listOf("edit profile", "edit", "संपादित करें"),
+            listOf("next", "अगला") to listOf("next", "continue", "आगे"),
+            listOf("send", "भेजो") to listOf("send", "भेजें"),
+            listOf("allow", "अनुमति") to listOf("allow", "while using the app", "अनुमति दें"),
+            listOf("ok", "done", "ठीक है", "save") to listOf("ok", "done", "got it", "save", "confirm"),
         )
 
         const val ACCESSIBILITY_PERMISSION_PROMPT =

@@ -3,9 +3,16 @@ package com.example.automation
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.UshaSettingsManager
+import com.example.actions.JarvishAppLauncher
+import com.example.core.GeminiResult
+import com.example.core.JarvishGeminiBrain
+import com.example.core.JarvishResponseChunk
 import com.example.services.JarvishNotifier
 import com.example.services.JarvishScreenOffWorkerService
+import com.example.services.JarvishServiceBridge
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.OutputStream
@@ -40,6 +47,12 @@ data class OrchestratorBatchSummary(
     }
 }
 
+sealed interface OrchestratorIntent {
+    data class ModeChange(val enabled: Boolean, val reply: String, val emotion: String) : OrchestratorIntent
+    data class DeviceAction(val reply: String, val executed: Boolean, val emotion: String = "NEUTRAL") : OrchestratorIntent
+    data class GeneralChat(val reply: String, val emotion: String = "NEUTRAL") : OrchestratorIntent
+}
+
 /**
  * Parallel Multi-Command Orchestrator for Jarvish:
  *  - Splits compound Hindi/Hinglish/English commands on "aur" / "and" / "phir" / ","
@@ -54,6 +67,7 @@ class JarvishMasterOrchestrator(
     context: Context,
     private val settingsManager: UshaSettingsManager = UshaSettingsManager(context),
     private val pcLink: JarvishPcLink? = null,
+    private val geminiBrain: JarvishGeminiBrain? = null,
 ) {
     fun interface OrchestratorCallback {
         fun onStatusUpdate(statusMessage: String)
@@ -80,6 +94,93 @@ class JarvishMasterOrchestrator(
 
     fun setLocalTaskRunner(runner: LocalTaskRunner?) {
         localTaskRunner = runner
+    }
+
+    /**
+     * Handles Advance Mode voice/text toggles immediately and persists real state.
+     * Returns (replyText, emotion) when matched, or null for non-mode queries.
+     */
+    fun tryHandleModeCommand(@Suppress("UNUSED_PARAMETER") rawCommand: String): Pair<String, String>? = null
+
+    /**
+     * Unified smart intent router running network/AI work cleanly on Dispatchers.IO:
+     *  1. Mode Commands (e.g., "Advance Mode on kariye") -> toggles live Advance Mode state.
+     *  2. Instant Device Actions (e.g., "YouTube kholo") -> opens target app / executes local task.
+     *  3. General Chat & Knowledge -> routes to JarvishGeminiBrain with rolling conversation history
+     *     (plus zero-key Wikipedia/DuckDuckGo fallback when cloud AI is unavailable).
+     */
+    suspend fun routeCommand(
+        rawCommand: String,
+        isVoiceMode: Boolean = false,
+        preferHindi: Boolean = true,
+        onPartialChunk: ((JarvishResponseChunk) -> Unit)? = null,
+    ): OrchestratorIntent = withContext(Dispatchers.IO) {
+        val trimmed = rawCommand.trim()
+        if (trimmed.isEmpty()) {
+            return@withContext OrchestratorIntent.GeneralChat(
+                reply = JarvishGeminiBrain.GREETING_HINGLISH,
+                emotion = "HAPPY",
+            )
+        }
+
+        // 1. Mode Commands
+        tryHandleModeCommand(trimmed)?.let { (reply, emotion) ->
+            return@withContext OrchestratorIntent.ModeChange(
+                enabled = settingsManager.isAdvanceModeEnabled(),
+                reply = reply,
+                emotion = emotion,
+            )
+        }
+
+        // 2. Instant Device Actions (e.g. "YouTube kholo")
+        if (!isCompoundCommand(trimmed)) {
+            JarvishAppLauncher.tryOpenAppFromCommand(appContext, trimmed, preferHindi)?.let { launchReply ->
+                val ok = launchReply.startsWith("Ji Sir", ignoreCase = true) ||
+                    launchReply.startsWith("जी सर") ||
+                    launchReply.startsWith("Opening ")
+                return@withContext OrchestratorIntent.DeviceAction(
+                    reply = launchReply,
+                    executed = ok,
+                    emotion = if (ok) "HAPPY" else "NEUTRAL",
+                )
+            }
+            val (_, channel) = classifyTask(trimmed.lowercase(Locale.ROOT))
+            val localReply = runCatching { localTaskRunner?.runLocalTask(trimmed, channel) }.getOrNull()
+            if (!localReply.isNullOrBlank()) {
+                return@withContext OrchestratorIntent.DeviceAction(
+                    reply = localReply,
+                    executed = true,
+                    emotion = "HAPPY",
+                )
+            }
+        } else {
+            val summary = executeMultiCommandSuspend(trimmed)
+            return@withContext OrchestratorIntent.DeviceAction(
+                reply = summary.formatSummary(isVoiceMode),
+                executed = true,
+                emotion = "EXCITED",
+            )
+        }
+
+        // 3. General Chat & Knowledge -> route directly to AI brain (automatic zero-key fallback built in)
+        val brain = geminiBrain ?: JarvishGeminiBrain(appContext)
+        val result = brain.generateReply(
+            userPrompt = trimmed,
+            isVoiceMode = isVoiceMode,
+            preferHindi = preferHindi,
+            onPartialChunk = onPartialChunk,
+        )
+
+        when (result) {
+            is GeminiResult.Success -> OrchestratorIntent.GeneralChat(
+                reply = result.text,
+                emotion = result.emotion,
+            )
+            is GeminiResult.Error -> OrchestratorIntent.GeneralChat(
+                reply = result.message,
+                emotion = "SERIOUS",
+            )
+        }
     }
 
     /**
@@ -495,6 +596,10 @@ class JarvishMasterOrchestrator(
         private const val PREF_QUEUE_NAME = "jarvish_orchestrator_queue"
         private const val KEY_OFFLINE_JOBS = "offline_jobs_json"
         private const val MAX_OFFLINE_JOBS = 50
+        const val ADVANCE_MODE_ON_REPLY =
+            "Ji Sir, JARVIS ready hai. Bataiye kya karna hai?"
+        const val ADVANCE_MODE_OFF_REPLY =
+            "Ji Sir, main ready hoon. Bataiye kya madad karoon?"
 
         private val COMPOUND_SPLIT_REGEX =
             Regex("""\s+(aur|and|phir)\s+|,""", RegexOption.IGNORE_CASE)

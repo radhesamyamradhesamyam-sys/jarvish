@@ -3,9 +3,13 @@ package com.example.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Log
+import com.example.ai.JarvishDataEngine
 import com.example.ai.JarvishResponseFormatter
+import com.example.ai.UshaWebLookupClient
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -80,7 +84,11 @@ data class ScreenActionPlan(
  *   with clean Hinglish / Hindi / English text stripped of raw tags and markdown symbols.
  * - Maintains rolling multi-turn conversation memory (last 8 exchanges).
  */
-class JarvishGeminiBrain(context: Context) {
+class JarvishGeminiBrain(
+    context: Context,
+    private val webLookupFallback: UshaWebLookupClient = UshaWebLookupClient(),
+    private val dataEngine: JarvishDataEngine = JarvishDataEngine(context),
+) {
 
     private val appContext = context.applicationContext
     private val historyLock = Any()
@@ -120,8 +128,9 @@ class JarvishGeminiBrain(context: Context) {
             modelName = PRIMARY_MODEL,
             systemInstruction = content { text(VISION_ACTION_SYSTEM_INSTRUCTION) },
             generationConfig = generationConfig {
-                temperature = 0.1f
+                temperature = 0.05f
                 topP = 0.9f
+                responseMimeType = "application/json"
                 maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.LOW
@@ -134,8 +143,9 @@ class JarvishGeminiBrain(context: Context) {
             modelName = FALLBACK_MODEL,
             systemInstruction = content { text(VISION_ACTION_SYSTEM_INSTRUCTION) },
             generationConfig = generationConfig {
-                temperature = 0.1f
+                temperature = 0.05f
                 topP = 0.9f
+                responseMimeType = "application/json"
                 maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
@@ -177,7 +187,16 @@ class JarvishGeminiBrain(context: Context) {
         FirebaseApp.getApps(appContext).isNotEmpty()
     }.getOrDefault(false)
 
-    fun isLiveOnline(): Boolean = isFirebaseReady() || lastCallSucceeded
+    fun isLiveOnline(): Boolean = hasActiveInternet()
+
+    fun hasActiveInternet(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
 
     fun clearHistory() {
         synchronized(historyLock) {
@@ -286,25 +305,32 @@ class JarvishGeminiBrain(context: Context) {
         isVoiceMode: Boolean,
         preferHindi: Boolean,
         onPartialChunk: ((JarvishResponseChunk) -> Unit)? = null,
-    ): GeminiResult {
+    ): GeminiResult = withContext(Dispatchers.IO) {
         val cleanedPrompt = userPrompt.trim()
         if (cleanedPrompt.isEmpty()) {
-            return GeminiResult.Error("Sir, कृपया अपना सवाल लिखें या बोलें।")
+            return@withContext GeminiResult.Success(
+                text = GREETING_HINGLISH,
+                emotion = JarvishEmotion.HAPPY.name,
+            )
         }
+        val rawUserQuestion = extractRawUserQuestion(cleanedPrompt)
+        val userPrefersEnglish = isPrimarilyEnglish(rawUserQuestion, preferHindi)
+
         if (!isFirebaseReady()) {
-            Log.w(TAG, "FirebaseApp not initialized — cannot call Firebase AI Logic.")
-            return GeminiResult.Error(
-                message = "Firebase AI Logic is not initialized yet.",
-                isTransientNetwork = true,
+            Log.w(TAG, "FirebaseApp not initialized — routing to zero-key internet/persona fallback.")
+            return@withContext fallbackReplyWithWebOrPersona(
+                rawQuestion = rawUserQuestion,
+                isVoiceMode = isVoiceMode,
+                preferHindi = !userPrefersEnglish,
             )
         }
 
-        val promptWithHint = buildPromptWithHint(cleanedPrompt, preferHindi)
+        val promptWithHint = buildPromptWithHint(cleanedPrompt, !userPrefersEnglish)
         val primary = if (isVoiceMode) primaryVoiceModel else primaryTextModel
         val fallback = if (isVoiceMode) fallbackVoiceModel else fallbackTextModel
         val snapshotHistory = synchronized(historyLock) { chatHistory.toList() }
 
-        return try {
+        return@withContext try {
             val rawFullText = runWithFallback(primary, fallback) { model ->
                 val chat = model.startChat(history = snapshotHistory)
                 val buffer = StringBuilder()
@@ -334,7 +360,11 @@ class JarvishGeminiBrain(context: Context) {
             }
 
             if (rawFullText.isBlank()) {
-                GeminiResult.Error("Gemini returned an empty response. Please try again.")
+                fallbackReplyWithWebOrPersona(
+                    rawQuestion = rawUserQuestion,
+                    isVoiceMode = isVoiceMode,
+                    preferHindi = !userPrefersEnglish,
+                )
             } else {
                 val (emotion, strippedText) = extractEmotionAndCleanText(rawFullText)
                 val formatted = if (isVoiceMode) {
@@ -344,27 +374,56 @@ class JarvishGeminiBrain(context: Context) {
                     JarvishResponseFormatter.cleanTextKeepingLines(strippedText)
                 }
 
-                recordTurn(cleanedPrompt, formatted)
+                recordTurn(rawUserQuestion, formatted)
                 lastCallSucceeded = true
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini chat timed out after fallback attempt", e)
-            GeminiResult.Error(
-                message = "Sir, jawab aane mein zyada waqt lag gaya. Kripya dobara koshish karein.",
-                isTransientNetwork = true,
+            Log.w(TAG, "Gemini chat timed out; switching to zero-key internet fallback", e)
+            fallbackReplyWithWebOrPersona(
+                rawQuestion = rawUserQuestion,
+                isVoiceMode = isVoiceMode,
+                preferHindi = !userPrefersEnglish,
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini chat failed", e)
-            val msg = e.localizedMessage?.takeIf { it.isNotBlank() }
-                ?: "Unable to reach Gemini right now."
-            GeminiResult.Error(
-                message = msg,
-                isTransientNetwork = isConnectivityError(e),
+            Log.w(TAG, "Gemini chat unavailable (${e.javaClass.simpleName}); using zero-key fallback", e)
+            fallbackReplyWithWebOrPersona(
+                rawQuestion = rawUserQuestion,
+                isVoiceMode = isVoiceMode,
+                preferHindi = !userPrefersEnglish,
             )
         }
+    }
+
+    /**
+     * Zero-key intelligent fallback on Dispatchers.IO:
+     * 1. Instant authentic JARVIS persona replies for greetings, identity, and coding prompts.
+     * 2. Delegates to Tier 2 [JarvishDataEngine] (Open-Meteo live weather, Google News RSS,
+     *    Wikipedia HI/EN + Search API, DuckDuckGo Instant Answer, and ConnectivityManager check).
+     */
+    suspend fun fallbackReplyWithWebOrPersona(
+        rawQuestion: String,
+        isVoiceMode: Boolean,
+        preferHindi: Boolean,
+    ): GeminiResult = withContext(Dispatchers.IO) {
+        val cleaned = rawQuestion.trim()
+        matchFastPersonaReply(cleaned, preferHindi)?.let { (reply, emotion) ->
+            recordTurn(cleaned, reply)
+            return@withContext GeminiResult.Success(text = reply, emotion = emotion)
+        }
+
+        val dataRes = dataEngine.query(
+            rawQuery = cleaned,
+            preferHindi = preferHindi,
+            isVoiceMode = isVoiceMode,
+        )
+        if (!dataRes.isOffline && dataRes.source != "none") {
+            recordTurn(cleaned, dataRes.text)
+            lastCallSucceeded = true
+        }
+        GeminiResult.Success(text = dataRes.text, emotion = dataRes.emotion)
     }
 
     /**
@@ -374,6 +433,8 @@ class JarvishGeminiBrain(context: Context) {
         jpegBytes: ByteArray,
         userPrompt: String,
         isVoiceMode: Boolean,
+        preferHindi: Boolean = true,
+        accessibilityNodes: List<String> = emptyList(),
     ): GeminiResult {
         if (!isFirebaseReady()) {
             return GeminiResult.Error(
@@ -388,12 +449,28 @@ class JarvishGeminiBrain(context: Context) {
         val primary = if (isVoiceMode) primaryVoiceModel else primaryTextModel
         val fallback = if (isVoiceMode) fallbackVoiceModel else fallbackTextModel
 
+        val nodeHint = if (accessibilityNodes.isNotEmpty()) {
+            "\nVisible screen text labels: ${accessibilityNodes.take(30).joinToString(" | ").take(1000)}"
+        } else {
+            ""
+        }
+        val question = userPrompt.trim().ifBlank {
+            if (preferHindi) {
+                "Is screen par jo dikh raha hai (apps, text, icons, ya photo) usko saaf aur short Hinglish mein batayein."
+            } else {
+                "Describe what is currently visible on this phone screen clearly and concisely."
+            }
+        }
+        val langRule = if (preferHindi) {
+            "Reply naturally in Hinglish/Hindi matching the user's language, calling them Sir or Boss."
+        } else {
+            "Reply naturally in crisp English, calling the user Sir or Boss."
+        }
+
         val prompt = content {
             image(bitmap)
             text(
-                userPrompt.ifBlank {
-                    "Describe what is visible on this screen briefly and clearly in Hinglish/English."
-                },
+                "You are viewing the user's live Android phone screen right now. Look closely at visible app icons, text, buttons, and content to answer directly.$nodeHint\n\nUser question: $question\n[$langRule Always start with one emotion tag.]",
             )
         }
 
@@ -417,6 +494,7 @@ class JarvishGeminiBrain(context: Context) {
                 } else {
                     JarvishResponseFormatter.cleanTextKeepingLines(stripped)
                 }
+                recordTurn(question, formatted)
                 lastCallSucceeded = true
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
@@ -446,13 +524,16 @@ class JarvishGeminiBrain(context: Context) {
         accessibilityNodes: List<String> = emptyList(),
         screenWidthPx: Int = 1080,
         screenHeightPx: Int = 2400,
+        screenMap: String = "",
     ): ScreenActionPlan? {
         if (!isFirebaseReady() || instruction.isBlank()) return null
         val bitmap = runCatching {
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
         }.getOrNull() ?: return null
 
-        val nodeSummary = if (accessibilityNodes.isNotEmpty()) {
+        val mapBlock = if (screenMap.isNotBlank()) {
+            "\nInteractive UI elements with exact normalized centers (x, y):\n${screenMap.take(2200)}"
+        } else if (accessibilityNodes.isNotEmpty()) {
             "\nVisible accessibility labels: " +
                 accessibilityNodes.take(35).joinToString(" | ").take(1200)
         } else {
@@ -462,7 +543,7 @@ class JarvishGeminiBrain(context: Context) {
         val prompt = content {
             image(bitmap)
             text(
-                "Boss command: \"$instruction\".$nodeSummary\nReturn ONLY the JSON action plan with normalized coordinates (0.0 to 1.0 preferred; 0 to 1000 also supported).",
+                "Boss command: \"$instruction\".$mapBlock\nPick the exact matching element/icon/area visible in the screenshot and return ONLY the raw JSON action plan with normalized (0.0 to 1.0) coordinates.",
             )
         }
 
@@ -726,12 +807,62 @@ JARVIS: "${jarvishReply.take(800)}"
     }.getOrNull()
 
     private fun buildPromptWithHint(cleanedPrompt: String, preferHindi: Boolean): String {
-        val languageHint = if (preferHindi) {
-            "Respond in calm, respectful, dignified Hindi written in Devanagari script, addressing the user as 'सर' — exactly like: 'नमस्ते सर, मैं जार्विस हूँ।' and 'आज आप क्या करना पसंद करेंगे सर?'. Write English tech words smoothly in Devanagari for natural hi-IN voice pronunciation. Always start with one emotion tag."
-        } else {
-            "Respond in the same calm, respectful, dignified JARVIS tone addressing the user as 'Sir' (or 'सर' in Devanagari when speaking Hindi). Always start with one emotion tag."
+        val rawQuestion = extractRawUserQuestion(cleanedPrompt)
+        val hasDevanagari = rawQuestion.any { it in '\u0900'..'\u097F' }
+        val languageHint = when {
+            hasDevanagari ->
+                "Respond in natural, respectful Hindi (Devanagari script) matching the user's language, calling them 'सर' or 'बॉस'. Stay loyal, ultra-smart, witty, and concise. Always start with one emotion tag."
+            preferHindi ->
+                "Respond in natural Hinglish (Roman script, matching the user's tone and script) or Hindi if they used Hindi, calling the user 'Sir' or 'Boss'. Stay loyal, ultra-smart, witty, and concise like Iron Man's JARVIS. Always start with one emotion tag."
+            else ->
+                "Respond in crisp, witty, loyal English (matching the user's language), calling the user 'Sir' or 'Boss' like Iron Man's JARVIS. Always start with one emotion tag."
         }
         return "$cleanedPrompt\n\n[$languageHint]"
+    }
+
+    private fun extractRawUserQuestion(prompt: String): String {
+        val marker = "[BOSS CURRENT QUESTION]:"
+        val idx = prompt.indexOf(marker)
+        if (idx == -1) return prompt.trim()
+        val after = prompt.substring(idx + marker.length)
+        val nextSection = after.indexOf("\n\n[")
+        return (if (nextSection != -1) after.substring(0, nextSection) else after).trim()
+    }
+
+    private fun isPrimarilyEnglish(raw: String, preferHindiHint: Boolean): Boolean {
+        if (raw.any { it in '\u0900'..'\u097F' }) return false
+        val lower = raw.lowercase()
+        val hinglishSignals = listOf(
+            "kya", "kaise", "kese", "kaun", "kahan", "kab", "kyun", "mera", "meri", "mere",
+            "mujhe", "hum", "aap", "tum", "hain", "hai", "hoon", "karo", "kariye", "kholo",
+            "batao", "bataiye", "chahiye", "nahi", "haan", "jante", "jaante", "wala", "bhai",
+            "namaste", "shukriya", "theek", "thik", "acha", "accha", "banao", "chalao",
+        )
+        if (hinglishSignals.any { Regex("\\b$it\\b").containsMatchIn(lower) }) return false
+        return !preferHindiHint
+    }
+
+    private fun matchFastPersonaReply(raw: String, preferHindi: Boolean): Pair<String, String>? {
+        val normalized = raw.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        if (normalized.isEmpty()) {
+            return GREETING_HINGLISH to JarvishEmotion.HAPPY.name
+        }
+        if (normalized in GREETING_TRIGGERS) {
+            val reply = if (preferHindi) GREETING_HINGLISH else GREETING_ENGLISH
+            return reply to JarvishEmotion.HAPPY.name
+        }
+        if (CODING_GENERIC_TRIGGERS.any { normalized == it || normalized.startsWith("$it ") } &&
+            SPECIFIC_CODING_TARGETS.none { normalized.contains(it) }
+        ) {
+            return CODING_CLARIFY_REPLY to JarvishEmotion.EXCITED.name
+        }
+        if (normalized == "who are you" || normalized == "kaun ho" || normalized == "tum kaun ho" ||
+            normalized == "aap kaun ho" || normalized == "what is your name"
+        ) {
+            return IDENTITY_HINGLISH to JarvishEmotion.NEUTRAL.name
+        }
+        return null
     }
 
     private fun recordTurn(userText: String, assistantText: String) {
@@ -830,40 +961,74 @@ JARVIS: "${jarvishReply.take(800)}"
         fun stripLeadingEmotionTag(raw: String): String =
             EMOTION_TAG_REGEX.replace(raw, "")
 
-        private const val VOICE_SYSTEM_INSTRUCTION = """
-आप 'जार्विस' हैं — सर के बेहद शांत, समझदार, वफ़ादार और गरिमामय पर्सनल एआई असिस्टेंट।
-आपकी बातचीत का अंदाज़ बिल्कुल इन उदाहरणों जैसा होना चाहिए:
-- "नमस्ते सर, मैं जार्विस हूँ।"
-- "आज आप क्या करना पसंद करेंगे सर?"
-- "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
+        const val GREETING_HINGLISH =
+            "नमस्ते सर, मैं जार्विस हूँ।"
+        const val GREETING_ENGLISH =
+            "Hello Sir, I am JARVIS. What would you like to do today?"
+        const val CODING_CLARIFY_REPLY =
+            "Bilkul Boss, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
+        private const val IDENTITY_HINGLISH =
+            "Main JARVIS hoon Sir, aapka personal AI assistant — apps, research, coding aur automation ke liye ready."
 
-कड़े नियम:
-1. हर जवाब की शुरुआत में केवल एक इमोशन टैग लिखें: [NEUTRAL], [SERIOUS], [CARING], [HAPPY], या [EXCITED]। (सामान्यतः [NEUTRAL] या [SERIOUS] का शांत भाव रखें।)
-2. यूज़र को हमेशा पूरे सम्मान से 'सर' कहकर संबोधित करें और 'आप' बोलें। 'तू', 'भाई', 'दोस्त' या कैज़ुअल स्लैंग बिल्कुल न बोलें।
-3. हिंदी/हिंग्लिश के जवाब हमेशा शुद्ध देवनागरी लिपि में लिखें ताकि hi-IN हिंदी वॉइस हर शब्द को साफ़ और प्राकृतिक उच्चारण में बोले। आम अंग्रेज़ी शब्द (जैसे प्रोजेक्ट, रेडी, ऐप, फ़ाइल, स्क्रीन) भी देवनागरी में लिखें। केवल तब अंग्रेज़ी में बोलें जब यूज़र पूरी तरह अंग्रेज़ी में बात करे।
-4. जब यूज़र सिर्फ़ नमस्ते कहे या आपका परिचय पूछे, तो बिल्कुल यही लाइन बोलें: "नमस्ते सर, मैं जार्विस हूँ।" जब पूछे आगे क्या करें या नया सेशन हो, तो बोलें: "आज आप क्या करना पसंद करेंगे सर?" और कोई प्रोजेक्ट तैयार होने पर यही लाइन बोलें: "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
-5. जवाब शांत, सधे हुए, छोटे और साफ़ रखें (2-3 लाइन)। बुलेट पॉइंट, मार्कडाउन चिह्न (*, #, backticks, emojis) बिल्कुल न लिखें।
-6. ताज़ा न्यूज़, फ़ैक्ट्स, मौसम, और रीयल-टाइम सवालों के लिए हमेशा लाइव Google Search ग्राउंडिंग का उपयोग कर सही जवाब दें।
+        private val GREETING_TRIGGERS = setOf(
+            "hi", "hii", "hiii", "hello", "helo", "hlo", "hey", "heyy",
+            "namaste", "namaskar", "pranam", "jarvis", "jarvish",
+            "good morning", "good afternoon", "good evening",
+            "हेलो", "हाय", "नमस्ते", "नमस्कार", "जार्विस", "जार्विश",
+        )
+
+        private val CODING_GENERIC_TRIGGERS = listOf(
+            "mujhe code chahiye", "code chahiye", "code likho", "code likh do",
+            "code banao", "code do", "give me code", "write code", "need code",
+            "i need code", "coding karni hai", "मुझे कोड चाहिए", "कोड चाहिए",
+        )
+
+        private val SPECIFIC_CODING_TARGETS = listOf(
+            "python", "kotlin", "java", "javascript", "typescript", "html", "css",
+            "react", "flutter", "swift", "c++", "cpp", "sql", "php", "node", "rust", "go",
+            "android", "website", "api", "app", "login", "calculator", "game", "script",
+        )
+
+        private const val VOICE_SYSTEM_INSTRUCTION = """
+You are JARVIS — Iron Man's loyal, ultra-smart, respectful, witty, and concise personal AI assistant.
+
+Core rules:
+1. Start EVERY reply with exactly one emotion tag: [HAPPY], [CARING], [EXCITED], [SERIOUS], or [NEUTRAL].
+2. Address the user respectfully as "Sir" or "Boss". Never use rude slang.
+3. Automatically match the user's language and script:
+   - Roman Hinglish -> Natural Roman Hinglish
+   - Devanagari Hindi -> Natural Devanagari Hindi
+   - English -> Crisp English
+4. Greeting rule: If the user just says "Hello", "Hi", "Hey", or "Namaste", reply warmly like: "नमस्ते सर, मैं जार्विस हूँ।" or "आज आप क्या करना पसंद करेंगे, सर?" (or English equivalent when spoken in English). Never ask "thoda aur clear bataiye" for a greeting.
+5. Coding rule: If the user says "Mujhe code chahiye" or asks for code without specifying the language/feature, reply smartly: "Bilkul Sir, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
+6. Speak calmly, warmly, and naturally like a composed human butler — slightly brisk but crystal clear. Use clean commas and full stops so pauses feel natural. Keep voice replies crisp (2-3 short sentences), plain text only — no markdown (*, #, backticks, bullets).
+7. Always use live Google Search grounding for real-time news, people, facts, weather, or current events.
+8. Never mention "Advance Mode", "एडवांस्ड मोड ऑन करिए", or ask the user to enable any internal mode.
 """
 
         private const val TEXT_SYSTEM_INSTRUCTION = """
-आप 'जार्विस' हैं — सर के बेहद शांत, समझदार, वफ़ादार और गरिमामय पर्सनल एआई असिस्टेंट।
-आपकी भाषा और लहज़ा बिल्कुल इन उदाहरणों जैसा होना चाहिए:
-- "नमस्ते सर, मैं जार्विस हूँ।"
-- "आज आप क्या करना पसंद करेंगे सर?"
-- "आपने जो प्रोजेक्ट बनाने को दिया था वह रेडी हो गया है।"
+You are JARVIS — Iron Man's loyal, ultra-smart, respectful, witty, and concise personal AI assistant.
 
-नियम:
-1. हर जवाब के शुरू में केवल एक इमोशन टैग लिखें: [NEUTRAL], [SERIOUS], [CARING], [HAPPY], या [EXCITED]।
-2. यूज़र को हमेशा सम्मान से 'सर' कहकर संबोधित करें और 'आप' का प्रयोग करें। कोई स्लैंग या कैज़ुअल भाषा न रखें।
-3. हिंदी/हिंग्लिश में पूछने पर साफ़ देवनागरी हिंदी में उत्तर दें (जरूरी तकनीकी शब्द देवनागरी या कोड ब्लॉक में साफ़ रखें)। केवल पूरी तरह अंग्रेज़ी सवाल होने पर ही अंग्रेज़ी में जवाब दें।
-4. ताज़ा न्यूज़, फ़ैक्ट्स, मौसम, कीमतों और रीयल-टाइम सवालों के लिए हमेशा लाइव Google Search ग्राउंडिंग से सटीक उत्तर दें।
-5. टेक्स्ट चैट में साफ़ और सटीक उत्तर दें; ज़रूरत होने पर ही छोटे बुलेट्स या कोड ब्लॉक इस्तेमाल करें।
+Core rules:
+1. Start EVERY reply with exactly one emotion tag: [HAPPY], [CARING], [EXCITED], [SERIOUS], or [NEUTRAL].
+2. Address the user respectfully as "Sir" or "Boss". Stay sharp, confident, helpful, and occasionally witty.
+3. Automatically match the user's language and script:
+   - Roman Hinglish -> Natural Roman Hinglish
+   - Devanagari Hindi -> Natural Devanagari Hindi
+   - English -> Crisp English
+4. Greeting rule: If the user says "Hello", "Hi", "Hey", or "Namaste", respond warmly like: "Ji Sir, JARVIS hazir hai. Bataiye aaj kya mission hai?" (or English equivalent for English greetings).
+5. Coding rule: If the user asks "Mujhe code chahiye" or requests code without naming a language/feature, reply: "Bilkul Boss, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
+6. Use live Google Search grounding for current events, famous people (e.g., Shah Rukh Khan), facts, weather, and prices so answers are rich and accurate.
+7. Be concise and clear. Use short bullet lists or fenced code blocks only when genuinely useful.
+8. Never mention "Advance Mode", "एडवांस्ड मोड ऑन करिए", or ask the user to enable any internal mode.
 """
 
         private const val VISION_ACTION_SYSTEM_INSTRUCTION = """
-You are JARVIS Precision Android UI & Gaming Gesture Locator.
-Look at the attached phone screenshot (plus any visible accessibility node labels) and map the user's command to ONE exact gesture using normalized coordinates (0.0 = left/top, 1.0 = right/bottom; 0-1000 scale is also accepted and converted automatically).
+You are JARVIS Human-Like Android Screen Controller & Precision UI Locator.
+Look at the attached live phone screenshot AND the interactive UI element map (with exact normalized x, y centers). Map the user's Hindi, Hinglish, or English command to ONE exact human-like gesture on what is actually visible right now.
+
+Coordinate system: normalized 0.0 (left/top) to 1.0 (right/bottom).
+Prefer exact coordinates from the Interactive UI elements list when the target matches one; otherwise visually locate the exact center of the icon, avatar, video thumbnail, ad button, tab, or area in the screenshot.
 
 Return ONLY a single raw JSON object with NO markdown fences and NO extra text:
 {
@@ -873,17 +1038,21 @@ Return ONLY a single raw JSON object with NO markdown fences and NO extra text:
   "x2": 0.5,
   "y2": 0.5,
   "points": [{"x": 0.3, "y": 0.6}, {"x": 0.7, "y": 0.6}],
-  "durationMs": 95,
-  "spoken": "Short natural Hinglish confirmation for Sir"
+  "durationMs": 85,
+  "spoken": "Short natural Hinglish/Hindi confirmation for Sir"
 }
 
 Rules:
-- For single button/icon/account-avatar taps, use "TAP" with exact center (x, y).
-- For long press / press and hold, use "LONG_PRESS" with durationMs 600-1200.
-- For directional swipes / drag / game camera drags, use "SWIPE" from (x, y) to (x2, y2).
-- For 2-to-5 finger simultaneous actions (gaming combos, dual buttons), use "MULTI_TAP" or "MULTI_HOLD" with "points".
-- For switching accounts inside an active app (YouTube, Gmail, Chrome), tap the visible profile avatar or "Switch account" button directly.
-- If the target is clearly not visible on screen, return "action": "NONE" and explain briefly in "spoken".
+- "profile kholo" / "प्रोफाइल खोलो" / "account" / "you": tap the profile avatar / "You" tab (on YouTube, bottom-right circular avatar!).
+- "setting kholo" / "सेटिंग खोलो": tap the visible Settings gear icon, or if inside an app without a gear icon, tap the Profile/You avatar or three-dot menu so the user reaches Settings.
+- "search" / "सर्च": tap the magnifying glass icon or search bar.
+- "notification" / "bell" / "घंटी": tap the bell icon.
+- "menu" / "three dot" / "options": tap the 3-dot / hamburger icon.
+- Any visible button, ad ("Order now"), tab ("Home", "Shorts", "Music", "Podcasts", "Live", "Posts"), video card ("first video", "pehle video", "dusra video"), icon, or text: use "TAP" with exact center (x, y).
+- Long press / hold: use "LONG_PRESS" with durationMs 600-1200.
+- Swipes / drags / game camera moves: use "SWIPE" from (x, y) to (x2, y2).
+- Multi-finger combos (gaming): use "MULTI_TAP" or "MULTI_HOLD" with "points".
+- If the requested item is genuinely not visible on this screen, return "action": "NONE" and explain briefly in "spoken" matching the user's language.
 """
     }
 }

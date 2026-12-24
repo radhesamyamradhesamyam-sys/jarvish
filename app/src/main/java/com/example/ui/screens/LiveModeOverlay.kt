@@ -77,7 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -130,6 +132,8 @@ fun LiveModeOverlay(
     BackHandler(onBack = onEndCall)
     val palette = JarvishHudColors
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     var captionsEnabled by remember { mutableStateOf(true) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var quickPromptText by remember { mutableStateOf("") }
@@ -545,7 +549,7 @@ fun LiveModeOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                            .padding(horizontal = 4.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
@@ -615,6 +619,8 @@ fun LiveModeOverlay(
                                         val clean = quickPromptText.trim()
                                         if (clean.isNotEmpty()) {
                                             quickPromptText = ""
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
                                             onQuickPromptSend(clean)
                                         }
                                     },
@@ -625,7 +631,9 @@ fun LiveModeOverlay(
                             )
                         }
 
-                        if (!muted && (voiceState == LiveVoiceState.LISTENING || voiceState == LiveVoiceState.SPEAKING)) {
+                        if (!muted && quickPromptText.isEmpty() &&
+                            (voiceState == LiveVoiceState.LISTENING || voiceState == LiveVoiceState.SPEAKING)
+                        ) {
                             JarvishEqualizerBars(
                                 micLevel = micLevel,
                                 color = palette.accentCyan,

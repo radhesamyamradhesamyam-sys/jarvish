@@ -48,7 +48,8 @@ class JarvishScreenOffWorkerService : Service() {
             ACTION_TASKS_COMPLETE -> {
                 val app = application as? JarvishApp
                 val pending = app?.masterOrchestrator?.getQueuedOfflineJobs()?.size ?: 0
-                val active = app?.masterOrchestrator?.getActiveTaskCount() ?: 0
+                val active = (app?.masterOrchestrator?.getActiveTaskCount() ?: 0) +
+                    (app?.backgroundProjectWorker?.getRunningCount() ?: 0)
                 if (active <= 0 && pending <= 0) {
                     stopWorkerSafely()
                     return START_NOT_STICKY
@@ -64,13 +65,14 @@ class JarvishScreenOffWorkerService : Service() {
 
                 val app = application as? JarvishApp
                 val orchestrator = app?.masterOrchestrator
+                val bgRunning = app?.backgroundProjectWorker?.getRunningCount() ?: 0
                 if (orchestrator != null) {
                     val hasQueued = orchestrator.getQueuedOfflineJobs().isNotEmpty()
                     if (hasQueued && app.crashAndWakeGuard.isNetworkAvailable()) {
                         orchestrator.flushOfflineQueueAsync {
                             checkIdleAndStop()
                         }
-                    } else if (orchestrator.getActiveTaskCount() <= 0 && !hasQueued) {
+                    } else if (orchestrator.getActiveTaskCount() <= 0 && bgRunning <= 0 && !hasQueued) {
                         stopWorkerSafely()
                         return START_NOT_STICKY
                     }
@@ -82,7 +84,8 @@ class JarvishScreenOffWorkerService : Service() {
                 val app = application as? JarvishApp
                 val orchestrator = app?.masterOrchestrator
                 val queuedCount = orchestrator?.getQueuedOfflineJobs()?.size ?: 0
-                val activeCount = orchestrator?.getActiveTaskCount() ?: 0
+                val activeCount = (orchestrator?.getActiveTaskCount() ?: 0) +
+                    (app?.backgroundProjectWorker?.getRunningCount() ?: 0)
                 if (queuedCount <= 0 && activeCount <= 0) {
                     stopWorkerSafely()
                     return START_NOT_STICKY
@@ -106,7 +109,8 @@ class JarvishScreenOffWorkerService : Service() {
 
     private fun checkIdleAndStop() {
         val app = application as? JarvishApp
-        val active = app?.masterOrchestrator?.getActiveTaskCount() ?: 0
+        val active = (app?.masterOrchestrator?.getActiveTaskCount() ?: 0) +
+            (app?.backgroundProjectWorker?.getRunningCount() ?: 0)
         val pending = app?.masterOrchestrator?.getQueuedOfflineJobs()?.size ?: 0
         if (active <= 0 && pending <= 0) {
             stopWorkerSafely()

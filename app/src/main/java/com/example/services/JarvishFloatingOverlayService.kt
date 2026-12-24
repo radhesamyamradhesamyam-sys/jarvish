@@ -725,6 +725,19 @@ class JarvishFloatingOverlayService : Service() {
                 )
             }
         }
+        serviceScope.launch {
+            JarvishServiceBridge.overlayPassThrough.collectLatest { passThrough ->
+                val root = rootContainer ?: return@collectLatest
+                val hasFlag = (layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                if (passThrough && !hasFlag) {
+                    layoutParams.flags = layoutParams.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    runCatching { windowManager.updateViewLayout(root, layoutParams) }
+                } else if (!passThrough && hasFlag) {
+                    layoutParams.flags = layoutParams.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                    runCatching { windowManager.updateViewLayout(root, layoutParams) }
+                }
+            }
+        }
     }
 
     private fun updateMicVisual(muted: Boolean, active: Boolean) {

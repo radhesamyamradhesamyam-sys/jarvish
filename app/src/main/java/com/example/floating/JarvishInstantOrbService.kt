@@ -128,6 +128,19 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
                 liveScreenShareState.value = sharing
             }
         }
+        serviceScope.launch {
+            JarvishServiceBridge.overlayPassThrough.collectLatest { passThrough ->
+                val view = floatingView ?: return@collectLatest
+                val hasFlag = (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                if (passThrough && !hasFlag) {
+                    params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    runCatching { windowManager.updateViewLayout(view, params) }
+                } else if (!passThrough && hasFlag) {
+                    params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                    runCatching { windowManager.updateViewLayout(view, params) }
+                }
+            }
+        }
     }
 
     private fun attachInstantCloudOrb() {
@@ -176,17 +189,27 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
                     isScreenSharing = sharing,
                     enableGestures = true,
                     onTap = {
-                        // Tap stops speaking and immediately switches to listening mode
+                        // Tap stops speaking and immediately switches to listening mode.
+                        // Call JarvishCoreService directly when app is in background so orb works
+                        // even if MainActivity was paused or recreated during Screen Share.
                         liveModeState.value = "LISTENING"
                         liveAmplitude.floatValue = 0.25f
-                        sendBroadcast(Intent(ACTION_ORB_TAPPED).setPackage(packageName))
+                        if (JarvishServiceBridge.isAppInForeground.value) {
+                            sendBroadcast(Intent(ACTION_ORB_TAPPED).setPackage(packageName))
+                        } else {
+                            com.example.services.JarvishCoreService.askVoice(this@JarvishInstantOrbService)
+                        }
                     },
                     onDoubleTap = {
                         stopSelf()
                     },
                     onDrag = { dx, dy ->
-                        params.x += dx.toInt()
-                        params.y += dy.toInt()
+                        val dm = resources.displayMetrics
+                        val orbPx = (92f * dm.density).toInt()
+                        val maxX = (dm.widthPixels - orbPx).coerceAtLeast(0)
+                        val maxY = (dm.heightPixels - orbPx).coerceAtLeast(0)
+                        params.x = (params.x + dx.toInt()).coerceIn(0, maxX)
+                        params.y = (params.y + dy.toInt()).coerceIn(0, maxY)
                         floatingView?.let { attached ->
                             runCatching { windowManager.updateViewLayout(attached, params) }
                         }
