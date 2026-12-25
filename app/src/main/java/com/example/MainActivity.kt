@@ -30,10 +30,13 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
@@ -50,11 +53,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -84,6 +90,7 @@ import com.example.ui.state.ActiveScreenOverlay
 import com.example.ui.state.AttachmentType
 import com.example.ui.state.LiveVoiceState
 import com.example.ui.state.PendingAttachment
+import com.example.floating.GeminiReactiveCloudOrb
 import com.example.floating.JarvishInstantOrbService
 import com.example.permissions.JarvishPermissionChain
 import com.example.services.JarvishCoreService
@@ -226,6 +233,11 @@ class MainActivity : ComponentActivity() {
                     JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     chatViewModel.updateLiveMicLevel(0.10f)
                     chatViewModel.setVoiceListening(false)
+                    if (chatViewModel.uiState.value.activeOverlay != ActiveScreenOverlay.LIVE_MODE &&
+                        !JarvishServiceBridge.isScreenSharing.value
+                    ) {
+                        JarvishInstantOrbService.stop(this@MainActivity)
+                    }
                     if (!errorMessage.isNullOrBlank()) {
                         chatViewModel.showMessage(errorMessage)
                     }
@@ -240,6 +252,24 @@ class MainActivity : ComponentActivity() {
                     chatViewModel.setSpeakingMessageId(null)
                     if (chatViewModel.uiState.value.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
                         chatViewModel.setLiveVoiceState(LiveVoiceState.IDLE)
+                    } else if (!JarvishServiceBridge.isScreenSharing.value) {
+                        JarvishInstantOrbService.stop(this@MainActivity)
+                    }
+                }
+
+                override fun onVoiceBargeIn() {
+                    // Cancel any remaining streamed TTS chunks so Jarvish doesn't talk back over the user
+                    liveCoordinator.cancel()
+                    chatViewModel.setSpeakingMessageId(null)
+                    JarvishServiceBridge.setVoiceActive(true)
+                    JarvishServiceBridge.setVoiceAmplitude(0.56f)
+                    JarvishInstantOrbService.liveModeState.value = "LISTENING"
+                    JarvishInstantOrbService.liveAmplitude.floatValue = 0.56f
+                    val state = chatViewModel.uiState.value
+                    if (state.activeOverlay == ActiveScreenOverlay.LIVE_MODE) {
+                        chatViewModel.setLiveVoiceState(LiveVoiceState.LISTENING)
+                    } else {
+                        chatViewModel.setVoiceListening(true)
                     }
                 }
             },
@@ -280,12 +310,77 @@ class MainActivity : ComponentActivity() {
                 }
             }
             JarvishTheme(isHudDarkMode = isDarkHud) {
+                val onboardingPrefs = remember {
+                    getSharedPreferences("jarvish_onboarding_prefs", Context.MODE_PRIVATE)
+                }
+                var showAccessibilityPrompt by remember {
+                    val alreadyShown = onboardingPrefs.getBoolean("accessibility_prompt_shown", false)
+                    val enabled = UshaSystemPermissions.isAccessibilityEnabled(
+                        this@MainActivity,
+                        com.example.services.JarvishAccessibilityService::class.java,
+                    )
+                    mutableStateOf(!alreadyShown && !enabled)
+                }
+
                 JarvishRootScreen(
                     viewModel = chatViewModel,
                     jarvishTts = jarvishTts,
                     voiceLoopController = voiceLoopController,
                     onLivePromptSubmit = ::submitLivePrompt,
                 )
+
+                if (showAccessibilityPrompt) {
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = {
+                            onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
+                            showAccessibilityPrompt = false
+                        },
+                        containerColor = Color.White,
+                        titleContentColor = Color(0xFF111111),
+                        textContentColor = Color(0xFF444444),
+                        title = {
+                            androidx.compose.material3.Text(
+                                text = "Enable Accessibility",
+                                color = Color(0xFF111111),
+                            )
+                        },
+                        text = {
+                            androidx.compose.material3.Text(
+                                text = "Android does not allow apps to auto-enable Accessibility on install. Turn on Jarvish once in Accessibility Settings so it can tap, slide, and type live on screen.",
+                                color = Color(0xFF444444),
+                            )
+                        },
+                        confirmButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
+                                    showAccessibilityPrompt = false
+                                    UshaSystemPermissions.openAccessibilitySettings(this@MainActivity)
+                                },
+                                modifier = Modifier.testTag("accessibility_setup_open_button"),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = "Open Settings",
+                                    color = Color(0xFF111111),
+                                )
+                            }
+                        },
+                        dismissButton = {
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
+                                    showAccessibilityPrompt = false
+                                },
+                                modifier = Modifier.testTag("accessibility_setup_later_button"),
+                            ) {
+                                androidx.compose.material3.Text(
+                                    text = "Not now",
+                                    color = Color(0xFF666666),
+                                )
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -577,16 +672,24 @@ private fun JarvishRootScreen(
                 val pauseState = viewModel.uiState.value
                 val sharingOrStarting = JarvishServiceBridge.isScreenSharing.value || pauseState.liveScreenShareActive
                 val liveOrSharing = pauseState.activeOverlay == ActiveScreenOverlay.LIVE_MODE || sharingOrStarting
+                if ((liveOrSharing || pauseState.isVoiceListening) && crashAndWakeGuard.hasOverlayPermission()) {
+                    JarvishInstantOrbService.start(
+                        context = context,
+                        mode = if (pauseState.liveMuted) "IDLE" else "LISTENING",
+                        screenSharing = sharingOrStarting,
+                        amplitude = if (pauseState.liveMuted) 0.10f else 0.30f,
+                    )
+                }
                 if (liveOrSharing) {
                     // Always yield Activity SpeechRecognizer in background so Android 12+ doesn't starve the mic
                     voiceLoopController.pauseForHandoff()
                     // Hand off hands-free mic + Screen Vision seamlessly to JarvishCoreService when unmuted
-                    if (sharingOrStarting &&
-                        !pauseState.liveMuted &&
+                    // with a brief release delay so Activity's SpeechRecognizer frees the mic HAL first.
+                    if (!pauseState.liveMuted &&
                         !JarvishServiceBridge.isMicMuted.value &&
                         crashAndWakeGuard.canRunVoice(context)
                     ) {
-                        JarvishCoreService.askVoice(context)
+                        JarvishCoreService.askVoice(context, handoffDelayMs = 260L)
                     }
                 }
                 if (!JarvishServiceBridge.isCoreServiceRunning.value) {
@@ -692,6 +795,20 @@ private fun JarvishRootScreen(
     ) { result ->
         val resultData = result.data
         if (result.resultCode == Activity.RESULT_OK && resultData != null) {
+            // Attach instant floating Cloud Circle Orb FIRST before MediaProjection setup
+            val overlayGranted = JarvishPermissionChain.hasOverlayPermission(context)
+            val overlayStarted = if (overlayGranted) {
+                JarvishInstantOrbService.start(
+                    context = context,
+                    mode = "LISTENING",
+                    screenSharing = true,
+                    amplitude = 0.34f,
+                )
+            } else {
+                false
+            }
+            viewModel.setLiveScreenShare(true)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
@@ -699,7 +816,6 @@ private fun JarvishRootScreen(
             }
             // Start compliant MediaProjection Foreground Service ONLY while screen sharing is active
             JarvishScreenCaptureService.start(context, result.resultCode, resultData)
-            viewModel.setLiveScreenShare(true)
 
             if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE) {
                 viewModel.attachItem(
@@ -710,14 +826,7 @@ private fun JarvishRootScreen(
                 )
             }
 
-            // Ensure instant floating Cloud Circle Orb is attached over external apps
             JarvishFloatingOverlayService.stop(context)
-            val overlayGranted = JarvishPermissionChain.hasOverlayPermission(context)
-            val overlayStarted = if (overlayGranted) {
-                JarvishInstantOrbService.start(context)
-            } else {
-                false
-            }
             if (!overlayGranted) {
                 if (snackbarHostState.currentSnackbarData == null) {
                     scope.launch {
@@ -742,7 +851,10 @@ private fun JarvishRootScreen(
             }
         } else {
             viewModel.setLiveScreenShare(false)
-            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE && !JarvishServiceBridge.isScreenSharing.value) {
+            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE &&
+                !uiState.isVoiceListening &&
+                !JarvishServiceBridge.isScreenSharing.value
+            ) {
                 JarvishInstantOrbService.stop(context)
             }
             viewModel.showMessage(screenShareDeniedMsg)
@@ -796,6 +908,11 @@ private fun JarvishRootScreen(
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 if (intent?.action == JarvishInstantOrbService.ACTION_ORB_TAPPED) {
                     crashAndWakeGuard.stopWakeMonitor()
+                    // Unmute automatically when user taps the orb so it immediately responds
+                    JarvishServiceBridge.setMicMuted(false)
+                    viewModel.setLiveMuted(false)
+                    voiceLoopController.setMuted(false)
+                    JarvishInstantOrbService.liveMutedState.value = false
                     JarvishInstantOrbService.liveModeState.value = "LISTENING"
                     if (!JarvishServiceBridge.isAppInForeground.value) {
                         JarvishCoreService.askVoice(context)
@@ -819,11 +936,14 @@ private fun JarvishRootScreen(
     }
 
     fun launchScreenShareFlow() {
-        // 0ms Instant Cloud Orb attach BEFORE awaiting MediaProjection consent callback
+        // Instant Cloud Orb attach BEFORE awaiting MediaProjection consent callback
         if (crashAndWakeGuard.hasOverlayPermission()) {
+            JarvishInstantOrbService.start(
+                context = context,
+                mode = "LISTENING",
+                amplitude = 0.34f,
+            )
             JarvishFloatingOverlayService.stop(context)
-            JarvishInstantOrbService.liveModeState.value = "LISTENING"
-            JarvishInstantOrbService.start(context)
         }
         if (JarvishServiceBridge.isScreenSharing.value) {
             (context as? Activity)?.moveTaskToBack(true)
@@ -838,7 +958,10 @@ private fun JarvishRootScreen(
             }
             screenShareLauncher.launch(captureIntent)
         }.onFailure {
-            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE) {
+            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE &&
+                !uiState.isVoiceListening &&
+                !JarvishServiceBridge.isScreenSharing.value
+            ) {
                 JarvishInstantOrbService.stop(context)
             }
             viewModel.showMessage(screenShareDeniedMsg)
@@ -864,14 +987,32 @@ private fun JarvishRootScreen(
         if (uiState.isVoiceListening) {
             voiceLoopController.stopSingleDictation()
             viewModel.setVoiceListening(false)
+            if (uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE &&
+                !JarvishServiceBridge.isScreenSharing.value
+            ) {
+                JarvishInstantOrbService.stop(context)
+            }
             return
         }
         val start = {
             if (voiceLoopController.isRecognitionAvailable()) {
                 crashAndWakeGuard.stopWakeMonitor()
+                // Show cloud circle IMMEDIATELY (frame 1, < 1s) when turning Mic ON
+                if (crashAndWakeGuard.hasOverlayPermission()) {
+                    JarvishInstantOrbService.start(
+                        context = context,
+                        mode = "LISTENING",
+                        amplitude = 0.34f,
+                    )
+                    JarvishFloatingOverlayService.stop(context)
+                }
                 viewModel.setVoiceListening(true)
                 voiceLoopController.startSingleDictation(uiState.voiceLanguage.localeTag)
             } else {
+                viewModel.setVoiceListening(false)
+                if (!JarvishServiceBridge.isScreenSharing.value) {
+                    JarvishInstantOrbService.stop(context)
+                }
                 viewModel.showMessage(voiceUnavailableMsg)
             }
         }
@@ -887,14 +1028,17 @@ private fun JarvishRootScreen(
         crashAndWakeGuard.stopWakeMonitor()
         voiceLoopController.stopSingleDictation()
         viewModel.setVoiceListening(false)
-        // Instant Cloud Circle launch directly on screen (0ms, zero loading screen)
+        // Instant Cloud Circle launch directly on screen (frame 1, zero loading screen)
         viewModel.openOverlay(ActiveScreenOverlay.LIVE_MODE)
 
         // Immediately attach the floating Cloud Circle Orb on WindowManager before SpeechRecognizer callbacks
         if (crashAndWakeGuard.hasOverlayPermission()) {
+            JarvishInstantOrbService.start(
+                context = context,
+                mode = "LISTENING",
+                amplitude = 0.34f,
+            )
             JarvishFloatingOverlayService.stop(context)
-            JarvishInstantOrbService.liveModeState.value = "LISTENING"
-            JarvishInstantOrbService.start(context)
         }
 
         val startLoop = {
@@ -990,6 +1134,8 @@ private fun JarvishRootScreen(
                         pendingAttachment = uiState.pendingAttachment,
                         isListening = uiState.isVoiceListening,
                         micLevel = uiState.liveMicLevel,
+                        isAutoPilotMode = uiState.operatingMode ==
+                            JarvishServiceBridge.JarvishOperatingMode.AUTOPILOT,
                         onInputChanged = viewModel::onInputChanged,
                         onAttachmentClick = { viewModel.openSheet(ActiveModalSheet.ATTACHMENTS) },
                         onRemoveAttachment = viewModel::clearPendingAttachment,
@@ -1010,6 +1156,15 @@ private fun JarvishRootScreen(
                         .padding(innerPadding)
                         .background(JarvishHudColors.background),
                 ) {
+                    com.example.ui.components.JarvishModeAndSpeedBar(
+                        operatingMode = uiState.operatingMode,
+                        speedMultiplier = uiState.autoPilotSpeed,
+                        autoPilotState = uiState.autoPilotState,
+                        onSelectMode = viewModel::setOperatingMode,
+                        onSelectSpeed = viewModel::setAutoPilotSpeed,
+                        onTogglePause = viewModel::toggleAutoPilotPause,
+                        onStop = viewModel::stopAutoPilot,
+                    )
                     SmartClipboardBanner(
                         snippet = uiState.clipboardSnippet,
                         onOpenLink = { snippet ->
@@ -1145,13 +1300,46 @@ private fun JarvishRootScreen(
                 )
             }
 
-            // Live Holographic Voice Mode Overlay (Continuous popup-free Speech-to-Speech loop)
-            val overlayFade = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-            val overlaySlide = tween<IntOffset>(durationMillis = 220, easing = FastOutSlowInEasing)
+            // Instant frame-1 Cloud Circle fallback while mic/screen share is ON
+            // (yields immediately once WindowManager floating orb attaches so there is never a duplicate)
+            val isSystemOrbAttached by JarvishInstantOrbService.isOrbAttachedState
+            val showInAppInstantOrb = (uiState.isVoiceListening || uiState.liveScreenShareActive) &&
+                uiState.activeOverlay != ActiveScreenOverlay.LIVE_MODE &&
+                !isSystemOrbAttached
+            if (showInAppInstantOrb) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, end = 12.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { launchLiveMode() },
+                        )
+                        .testTag("instant_in_app_cloud_orb"),
+                ) {
+                    GeminiReactiveCloudOrb(
+                        mode = if (uiState.liveMuted) "IDLE" else "LISTENING",
+                        voiceAmplitude = maxOf(uiState.liveMicLevel, 0.30f),
+                        orbSize = 82.dp,
+                        emotion = uiState.currentEmotion,
+                        isMuted = uiState.liveMuted,
+                        isScreenSharing = uiState.liveScreenShareActive,
+                        enableGestures = false,
+                        contentDescriptionText = stringResource(R.string.cd_jarvish_core),
+                    )
+                }
+            }
+
+            // Live Holographic Voice Mode Overlay (instant cloud circle appearance < 0.1s)
+            val overlayFade = tween<Float>(durationMillis = 180, easing = FastOutSlowInEasing)
+            val overlaySlide = tween<IntOffset>(durationMillis = 180, easing = FastOutSlowInEasing)
+            val liveInstantFade = tween<Float>(durationMillis = 80, easing = FastOutSlowInEasing)
             AnimatedVisibility(
                 visible = uiState.activeOverlay == ActiveScreenOverlay.LIVE_MODE,
-                enter = fadeIn(overlayFade) + slideInVertically(overlaySlide) { it / 10 },
-                exit = fadeOut(overlayFade) + slideOutVertically(overlaySlide) { it / 10 },
+                enter = fadeIn(liveInstantFade),
+                exit = fadeOut(overlayFade),
             ) {
                 LiveModeOverlay(
                     voiceState = uiState.liveVoiceState,
@@ -1194,13 +1382,24 @@ private fun JarvishRootScreen(
                         onLivePromptSubmit(promptText)
                     },
                     onCoreTap = {
-                        // Instant barge-in: tapping the star core stops TTS/wake monitor and listens immediately
+                        // Instant unmute + barge-in: tapping the core always wakes mic & stops TTS immediately
                         crashAndWakeGuard.stopWakeMonitor()
+                        if (uiState.liveMuted || JarvishServiceBridge.isMicMuted.value) {
+                            JarvishServiceBridge.setMicMuted(false)
+                            viewModel.setLiveMuted(false)
+                            voiceLoopController.setMuted(false)
+                            JarvishInstantOrbService.liveMutedState.value = false
+                        }
                         if (crashAndWakeGuard.canRunVoice(context)) {
                             voiceLoopController.bargeInAndListen()
                         } else {
                             jarvishTts.stop()
-                            pendingMicAction = { voiceLoopController.bargeInAndListen() }
+                            pendingMicAction = {
+                                JarvishServiceBridge.setMicMuted(false)
+                                viewModel.setLiveMuted(false)
+                                voiceLoopController.setMuted(false)
+                                voiceLoopController.bargeInAndListen()
+                            }
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
@@ -1210,6 +1409,11 @@ private fun JarvishRootScreen(
                         JarvishServiceBridge.setMicMuted(willMute)
                         viewModel.setLiveMuted(willMute)
                         voiceLoopController.setMuted(willMute)
+                        JarvishInstantOrbService.liveMutedState.value = willMute
+                        if (!willMute && !jarvishTts.isSpeaking()) {
+                            JarvishInstantOrbService.liveModeState.value = "LISTENING"
+                            JarvishInstantOrbService.liveAmplitude.floatValue = 0.30f
+                        }
                     },
                     onToggleScreenShare = {
                         if (uiState.liveScreenShareActive) {

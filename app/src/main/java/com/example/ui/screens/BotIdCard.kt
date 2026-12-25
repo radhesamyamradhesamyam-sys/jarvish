@@ -99,15 +99,16 @@ fun BotIdCard(
 
     val statusColor = when {
         status.isSyncing -> palette.accentCyan
-        status.lastError != null -> palette.danger
-        status.autoSyncEnabled -> palette.success
-        else -> palette.textSecondary
+        !status.autoSyncEnabled -> palette.textSecondary
+        !status.isOnline -> palette.danger
+        else -> palette.success
     }
     val statusText = when {
         status.isSyncing -> "SYNCING"
-        status.lastError != null -> "OFFLINE"
-        status.autoSyncEnabled -> "24×7 ACTIVE"
-        else -> "PAUSED"
+        !status.autoSyncEnabled -> "PAUSED"
+        !status.isOnline -> "OFFLINE (CACHE)"
+        status.isServerLoopRunning -> "SERVING · AUTO 3m"
+        else -> "SERVING · 15m BG"
     }
     val lastSyncText = remember(status.lastSyncMs) {
         if (status.lastSyncMs <= 0L) {
@@ -135,7 +136,7 @@ fun BotIdCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header with single Bot ID & auto-sync toggle
+            // Header with single Bot-Server ID & auto-sync toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -180,9 +181,11 @@ fun BotIdCard(
                                     .background(statusColor),
                             )
                             Text(
-                                text = "$statusText · 1 Bot Only",
+                                text = "$statusText · 1 Bot",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = statusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -202,7 +205,7 @@ fun BotIdCard(
                 )
             }
 
-            // Copyable single Bot ID badge
+            // Copyable single Bot-Server ID badge
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.background.copy(alpha = 0.55f),
@@ -218,7 +221,7 @@ fun BotIdCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Bot ID (Unique · Persistent)",
+                            text = "Bot-Server ID (Unique · Auto-Serving)",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                         )
@@ -248,27 +251,27 @@ fun BotIdCard(
                 }
             }
 
-            // 3 compact metric tiles
+            // 3 compact server telemetry tiles
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 BotMetricTile(
-                    label = "DB Chunks",
-                    value = kbChunkCount.toString(),
-                    subLabel = "offline RAG",
+                    label = "Served Reqs",
+                    value = status.requestsServed.toString(),
+                    subLabel = "${status.cacheServedCount} fast/DB",
                     modifier = Modifier.weight(1f),
                 )
                 BotMetricTile(
-                    label = "Web Saved",
-                    value = status.totalSavedItems.toString(),
-                    subLabel = "${status.totalSyncRuns} syncs",
+                    label = "Auto-Saved",
+                    value = "$kbChunkCount",
+                    subLabel = "${status.totalSavedItems} web items",
                     modifier = Modifier.weight(1f),
                 )
                 BotMetricTile(
-                    label = "Last Sync",
-                    value = lastSyncText,
-                    subLabel = "every 15m",
+                    label = "Avg Latency",
+                    value = "${status.avgLatencyUs} µs",
+                    subLabel = lastSyncText,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -330,7 +333,7 @@ fun BotIdCard(
                     }
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
-                        text = if (status.isSyncing) "Syncing" else "Fetch",
+                        text = if (status.isSyncing) "Syncing" else "Sync",
                         color = palette.background,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -338,9 +341,16 @@ fun BotIdCard(
                 }
             }
 
-            // Status line
+            // Live status + last served query
             Text(
-                text = status.lastError ?: status.lastResultMessage,
+                text = status.lastError ?: buildString {
+                    append(status.lastResultMessage)
+                    if (status.lastServedQuery.isNotBlank()) {
+                        append(" · last: \"")
+                        append(status.lastServedQuery)
+                        append("\"")
+                    }
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (status.lastError != null) palette.danger else palette.textSecondary,
                 maxLines = 2,
@@ -382,7 +392,7 @@ fun BotIdCard(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (status.recentEntries.isEmpty()) {
                         Text(
-                            text = "No web entries saved yet. Tap Fetch while online to pull live news, Wikipedia & weather into your local database.",
+                            text = "No web entries saved yet. Your Bot-Server automatically fetches & saves live news, Wikipedia, weather, and answers as soon as internet is active.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                         )
@@ -425,7 +435,7 @@ fun BotIdCard(
             }
 
             Text(
-                text = "1 real bot · fetches HTTPS web data (News, Wikipedia, Weather) and saves into local Knowledge DB for offline recall.",
+                text = "Auto Bot-Server: answers from µCache & DB first, fetches live HTTPS web when missing, auto-wakes on internet reconnect (3m live / 15m bg).",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = palette.textSecondary,
                 lineHeight = 15.sp,

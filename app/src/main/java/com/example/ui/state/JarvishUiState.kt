@@ -123,6 +123,11 @@ data class JarvishUiState(
     val missionProjects: List<MissionProjectItem> = emptyList(),
     val cloudServerEndpoint: String? = null,
     val isMissionBusy: Boolean = false,
+    val operatingMode: com.example.services.JarvishServiceBridge.JarvishOperatingMode =
+        com.example.services.JarvishServiceBridge.JarvishOperatingMode.TALK,
+    val autoPilotSpeed: Int = 2,
+    val autoPilotState: com.example.services.JarvishServiceBridge.AutoPilotState =
+        com.example.services.JarvishServiceBridge.AutoPilotState(),
 ) {
     val filteredConversations: List<ConversationEntity>
         get() = if (searchQuery.isBlank()) {

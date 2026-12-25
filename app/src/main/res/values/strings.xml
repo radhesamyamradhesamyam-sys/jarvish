@@ -76,6 +76,8 @@
     <string name="live_state_hint_speaking">Output active</string>
     <string name="live_screen_share_on">Screen sharing</string>
     <string name="live_muted_badge">Mic muted</string>
+    <string name="live_state_muted">Mic paused</string>
+    <string name="live_state_muted_hint">Jarvish is active — tap orb to speak or type</string>
     <string name="live_menu_settings">Settings</string>
     <string name="live_menu_device_control">Device Control</string>
     <string name="live_menu_toggle_language">Switch Language</string>
@@ -342,4 +344,20 @@
     <string name="mission_footer_server_online">Connected</string>
     <string name="mission_footer_server_standby">Standby</string>
     <string name="mission_footer_check_btn">Sync</string>
+
+    <!-- Dual Mode: Talk & Auto-Pilot -->
+    <string name="mode_talk">Talk</string>
+    <string name="mode_autopilot">Auto-Pilot</string>
+    <string name="mode_speed_label">Speed</string>
+    <string name="mode_autopilot_placeholder">Goal batao (e.g. Free Fire khelo, CapCut edit)…</string>
+    <string name="autopilot_pause">Pause</string>
+    <string name="autopilot_resume">Resume</string>
+    <string name="autopilot_stop">Stop</string>
+    <string name="autopilot_running_prefix">Running</string>
+    <string name="autopilot_paused_prefix">Paused</string>
+    <string name="cd_mode_talk">Switch to Talk assistant mode</string>
+    <string name="cd_mode_autopilot">Switch to autonomous Auto-Pilot mode</string>
+    <string name="cd_speed_cycle">Cycle Auto-Pilot speed from 1x to 5x</string>
+    <string name="cd_autopilot_pause">Pause or resume Auto-Pilot</string>
+    <string name="cd_autopilot_stop">Stop Auto-Pilot</string>
 </resources>

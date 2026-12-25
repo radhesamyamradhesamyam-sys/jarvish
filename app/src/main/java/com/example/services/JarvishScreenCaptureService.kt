@@ -83,6 +83,13 @@ class JarvishScreenCaptureService : Service() {
                     stopCaptureAndSelf()
                     return START_NOT_STICKY
                 }
+                // Show floating cloud circle immediately before MediaProjection finishes initializing
+                com.example.floating.JarvishInstantOrbService.start(
+                    context = this,
+                    mode = "LISTENING",
+                    screenSharing = true,
+                    amplitude = 0.34f,
+                )
                 val fgsOk = startForegroundCompliant()
                 if (!fgsOk) {
                     stopCaptureAndSelf()
@@ -206,6 +213,12 @@ class JarvishScreenCaptureService : Service() {
             // Clear any stale bytes from a previous sharing session before publishing fresh frames
             JarvishServiceBridge.setScreenSharing(false)
             JarvishServiceBridge.setScreenSharing(true)
+            com.example.floating.JarvishInstantOrbService.start(
+                context = this,
+                mode = "LISTENING",
+                screenSharing = true,
+                amplitude = 0.34f,
+            )
             Log.i(TAG, "Screen capture started (${captureWidth}x${captureHeight})")
         } catch (t: Throwable) {
             Log.e(TAG, "Unable to start MediaProjection capture", t)

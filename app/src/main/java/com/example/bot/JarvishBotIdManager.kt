@@ -3,23 +3,29 @@ package com.example.bot
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.util.Log
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.ai.JarvishDataEngine
 import com.example.brain.JarvishKnowledgeBase
 import com.example.neural.JarvishNeuralMesh
 import com.example.neural.NeuronId
 import com.example.server.JarvishMicroCluster
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -41,6 +47,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 data class BotSavedEntry(
     val id: String,
@@ -54,14 +62,21 @@ data class BotSavedEntry(
 
 data class BotStatusSnapshot(
     val botId: String,
-    val botName: String = "Jarvish Live Scout",
+    val botName: String = "Jarvish Bot-Server",
     val autoSyncEnabled: Boolean = true,
     val isSyncing: Boolean = false,
+    val isOnline: Boolean = false,
+    val isServerLoopRunning: Boolean = false,
     val focusTopic: String = "",
     val lastSyncMs: Long = 0L,
     val totalSyncRuns: Long = 0L,
     val totalSavedItems: Long = 0L,
-    val lastResultMessage: String = "Ready to gather live internet data",
+    val requestsServed: Long = 0L,
+    val cacheServedCount: Long = 0L,
+    val webServedCount: Long = 0L,
+    val avgLatencyUs: Long = 0L,
+    val lastServedQuery: String = "",
+    val lastResultMessage: String = "Auto-server standing by",
     val lastError: String? = null,
     val recentEntries: List<BotSavedEntry> = emptyList(),
 )
@@ -73,21 +88,33 @@ data class BotSyncReport(
     val message: String,
 )
 
+data class BotServeResult(
+    val text: String,
+    val source: String,
+    val emotion: String,
+    val servedFromCache: Boolean,
+    val isOffline: Boolean,
+    val latencyUs: Long,
+)
+
 /**
- * Single, persistent autonomous internet Bot ID for Jarvish.
+ * Single persistent, always-on autonomous **Bot-Server** (`BOT-JRV-XXXXXX`) for Jarvish.
  *
- * Strictly guarantees ONE Bot ID (`BOT-JRV-XXXXXX`) per app installation:
- * - Periodically fetches real HTTPS data (Google News RSS India/HI, Wikipedia Featured/On-This-Day,
- *   Open-Meteo weather, and optional user focus topic) with zero API keys required.
- * - Persists every real item into the Room-backed semantic [JarvishKnowledgeBase] (SHA-256 deduplicated)
- *   AND a local JSON feed (`bot_saved_feed.json`) so the user can open/inspect saved items anytime.
- * - Runs reliably in the background via a single unique [WorkManager] periodic job (`15 min`, connected network).
+ * Strictly guarantees ONE Bot ID per app installation and operates automatically like a server:
+ * 1. **Auto-serving queries** ([serveQuery]): checks microsecond RAM cache -> saved local Knowledge DB ->
+ *    live HTTPS internet (`JarvishDataEngine`), and automatically saves every newly fetched answer back
+ *    into the local DB & RAM cache so future replies resolve offline in microseconds.
+ * 2. **Automatic network-reconnect sync**: watches [ConnectivityManager.NetworkCallback] and triggers
+ *    an immediate refresh the moment internet comes back online.
+ * 3. **Continuous heartbeat loop**: runs a gentle automatic refresh every 3 minutes while the app is
+ *    alive, backed by a single unique 15-minute [WorkManager] job when the app is closed.
  */
 class JarvishBotIdManager(
     context: Context,
     private val knowledgeBase: JarvishKnowledgeBase,
     private val neuralMesh: JarvishNeuralMesh,
     private val microClusterProvider: () -> JarvishMicroCluster? = { null },
+    private val dataEngineProvider: () -> JarvishDataEngine? = { null },
 ) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
@@ -96,6 +123,15 @@ class JarvishBotIdManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val fileLock = Any()
+    private val initialized = AtomicBoolean(false)
+    private val networkCallbackRegistered = AtomicBoolean(false)
+
+    private var heartbeatJob: Job? = null
+
+    private val requestsServed = AtomicLong(prefs.getLong(KEY_REQUESTS_SERVED, 0L))
+    private val cacheServed = AtomicLong(prefs.getLong(KEY_CACHE_SERVED, 0L))
+    private val webServed = AtomicLong(prefs.getLong(KEY_WEB_SERVED, 0L))
+    private val avgLatencyUs = AtomicLong(0L)
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
@@ -110,16 +146,37 @@ class JarvishBotIdManager(
     val botId: String
         get() = _state.value.botId
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            _state.value = _state.value.copy(isOnline = true, lastError = null)
+            val snap = _state.value
+            if (snap.autoSyncEnabled && !snap.isSyncing) {
+                val ageMs = System.currentTimeMillis() - snap.lastSyncMs
+                if (snap.lastSyncMs == 0L || ageMs >= RECONNECT_SYNC_COOLDOWN_MS) {
+                    scope.launch { syncNow(reason = "network_up") }
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            _state.value = _state.value.copy(isOnline = hasActiveInternet())
+        }
+    }
+
     /**
-     * Ensures the single unique background sync worker is scheduled (if enabled) and kicks off
-     * an initial real fetch if the bot has never synced or is stale (> 15 minutes).
+     * Automatically starts the Bot-Server: registers network auto-wake, schedules the unique
+     * 15-minute WorkManager job, starts the 3-minute in-app heartbeat, and runs an initial sync.
      */
     fun initialize() {
-        val snap = _state.value
-        if (snap.autoSyncEnabled) {
+        if (!initialized.compareAndSet(false, true)) return
+        _state.value = _state.value.copy(isOnline = hasActiveInternet())
+        registerNetworkWatcher()
+
+        if (_state.value.autoSyncEnabled) {
             schedulePeriodicWorker()
-            val ageMs = System.currentTimeMillis() - snap.lastSyncMs
-            if (snap.lastSyncMs == 0L || ageMs >= STALE_STARTUP_SYNC_MS) {
+            startServerHeartbeatLoop()
+            val ageMs = System.currentTimeMillis() - _state.value.lastSyncMs
+            if (_state.value.lastSyncMs == 0L || ageMs >= RECONNECT_SYNC_COOLDOWN_MS) {
                 scope.launch {
                     if (hasActiveInternet()) {
                         syncNow(reason = "startup")
@@ -133,11 +190,20 @@ class JarvishBotIdManager(
         prefs.edit().putBoolean(KEY_AUTO_SYNC, enabled).apply()
         _state.value = _state.value.copy(
             autoSyncEnabled = enabled,
-            lastResultMessage = if (enabled) "24×7 background sync enabled (every 15m online)" else "Background sync paused",
+            lastResultMessage = if (enabled) {
+                "Bot-Server ON · auto-serving & syncing (3m live / 15m bg)"
+            } else {
+                "Bot-Server paused (manual Fetch still works)"
+            },
         )
         if (enabled) {
             schedulePeriodicWorker()
+            startServerHeartbeatLoop()
+            if (hasActiveInternet()) {
+                syncNowAsync(reason = "resume")
+            }
         } else {
+            stopServerHeartbeatLoop()
             cancelPeriodicWorker()
         }
     }
@@ -160,12 +226,116 @@ class JarvishBotIdManager(
         _state.value = _state.value.copy(
             recentEntries = emptyList(),
             totalSavedItems = 0L,
-            lastResultMessage = "Saved bot feed log cleared (Knowledge DB preserved)",
+            lastResultMessage = "Saved feed log cleared (Knowledge DB preserved)",
         )
     }
 
     fun syncNowAsync(reason: String = "manual") {
         scope.launch { syncNow(reason = reason) }
+    }
+
+    /**
+     * Serves a live Jarvish user/API query using this single Bot ID as an automatic server:
+     *  1. RAM µCache hit (tens of µs)
+     *  2. Saved local Knowledge DB hit (sub-ms to few ms, works offline!)
+     *  3. Live HTTPS fetch via [JarvishDataEngine] -> automatically saved to DB, feed log & µCache
+     */
+    suspend fun serveQuery(
+        rawQuery: String,
+        preferHindi: Boolean = true,
+        isVoiceMode: Boolean = false,
+    ): BotServeResult = withContext(Dispatchers.IO) {
+        val query = rawQuery.trim()
+        val startNs = System.nanoTime()
+        val volatile = isVolatileQuery(query)
+
+        // 1. Microsecond RAM cache
+        if (!volatile) {
+            microClusterProvider()?.tryCacheLookup(query)?.let { hit ->
+                val elapsedUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
+                recordServeMetrics(query, elapsedUs, fromCache = true)
+                return@withContext BotServeResult(
+                    text = hit.text,
+                    source = "bot_cache:${hit.source}",
+                    emotion = hit.emotion,
+                    servedFromCache = true,
+                    isOffline = false,
+                    latencyUs = elapsedUs,
+                )
+            }
+        }
+
+        // 2. Saved local Knowledge DB (offline-capable RAG store populated by this Bot)
+        if (!volatile && query.length >= 4) {
+            val kbHits = runCatching {
+                knowledgeBase.recall(query, topK = 1, minScore = BOT_DB_MIN_SCORE)
+            }.getOrDefault(emptyList())
+            val best = kbHits.firstOrNull()?.trim().orEmpty()
+            if (best.length >= 24) {
+                val cleanedBest = best.replace(TOPIC_PREFIX_REGEX, "").trim()
+                val reply = if (preferHindi) {
+                    "Sir, mere bot server database ke mutabik: $cleanedBest"
+                } else {
+                    cleanedBest
+                }
+                val elapsedUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
+                microClusterProvider()?.putCache(query, reply, "bot_db", "NEUTRAL")
+                recordServeMetrics(query, elapsedUs, fromCache = true)
+                neuralMesh.recordOutcome(NeuronId.MEMORY, "bot:serve_db", true, elapsedUs / 1_000L)
+                return@withContext BotServeResult(
+                    text = reply,
+                    source = "bot_db",
+                    emotion = "NEUTRAL",
+                    servedFromCache = true,
+                    isOffline = false,
+                    latencyUs = elapsedUs,
+                )
+            }
+        }
+
+        // 3. Live internet fetch via DataEngine -> auto-save back into Bot DB & feed log!
+        val engine = dataEngineProvider()
+        val dataRes = if (engine != null) {
+            runCatching {
+                engine.query(rawQuery = query, preferHindi = preferHindi, isVoiceMode = isVoiceMode)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val elapsedUs = ((System.nanoTime() - startNs) / 1_000L).coerceAtLeast(1L)
+        if (dataRes != null && dataRes.text.isNotBlank()) {
+            val learned = !dataRes.isOffline && dataRes.source != "none" && !volatile
+            if (learned) {
+                microClusterProvider()?.putCache(query, dataRes.text, dataRes.source, dataRes.emotion)
+                saveQueryAnswerAsync(query = query, answer = dataRes.text, source = dataRes.source)
+            }
+            recordServeMetrics(query, elapsedUs, fromCache = false)
+            neuralMesh.recordOutcome(NeuronId.KNOWLEDGE, "bot:serve_web", !dataRes.isOffline, elapsedUs / 1_000L)
+            return@withContext BotServeResult(
+                text = dataRes.text,
+                source = "bot_web:${dataRes.source}",
+                emotion = dataRes.emotion,
+                servedFromCache = false,
+                isOffline = dataRes.isOffline,
+                latencyUs = elapsedUs,
+            )
+        }
+
+        val fallback = if (preferHindi) {
+            "Sir, abhi internet ya bot database mein is sawal ka data nahi mila. Ek second baad dubara puchiye."
+        } else {
+            "Couldn't retrieve an answer from the bot server or web right now, Sir."
+        }
+        recordServeMetrics(query, elapsedUs, fromCache = false)
+        BotServeResult(
+            text = fallback,
+            source = "bot_miss",
+            emotion = "CARING",
+            servedFromCache = false,
+            isOffline = !hasActiveInternet(),
+            latencyUs = elapsedUs,
+        )
     }
 
     /**
@@ -178,21 +348,23 @@ class JarvishBotIdManager(
                 success = true,
                 addedEntries = 0,
                 addedChunks = 0,
-                message = "Bot sync already running",
+                message = "Bot-Server sync already running",
             )
         }
         val startNs = System.nanoTime()
         try {
-            if (!hasActiveInternet()) {
-                val msg = "Offline — will sync automatically when internet returns"
-                _state.value = _state.value.copy(isSyncing = false, lastError = msg)
+            val online = hasActiveInternet()
+            if (!online) {
+                val msg = "Offline — auto-sync will fire the instant internet returns"
+                _state.value = _state.value.copy(isOnline = false, isSyncing = false, lastError = msg)
                 return@withContext BotSyncReport(false, 0, 0, msg)
             }
 
             _state.value = _state.value.copy(
+                isOnline = true,
                 isSyncing = true,
                 lastError = null,
-                lastResultMessage = "Fetching live internet data...",
+                lastResultMessage = "Auto-fetching live web data ($reason)...",
             )
 
             val focus = _state.value.focusTopic.trim()
@@ -226,7 +398,7 @@ class JarvishBotIdManager(
                 fetchWikipediaSummary(focus, lang = "en")?.let { fetched.add(it) }
             }
 
-            // 4. Real Wikipedia Featured Article / On This Day (UTC)
+            // 4. Real Wikipedia Featured Article (UTC)
             fetchWikipediaFeatured()?.let { fetched.add(it) }
 
             // 5. Real Open-Meteo Weather snapshot (New Delhi)
@@ -273,11 +445,11 @@ class JarvishBotIdManager(
             val runs = prefs.getLong(KEY_TOTAL_RUNS, 0L) + 1L
             val totalSaved = prefs.getLong(KEY_TOTAL_SAVED, 0L) + addedEntries
             val resultMsg = if (fetched.isEmpty()) {
-                "No live items returned right now ($reason)"
+                "Checked live web ($reason) — no new data returned"
             } else if (addedEntries > 0) {
-                "Saved $addedEntries new items ($addedChunks KB chunks) from web"
+                "Auto-saved $addedEntries new items ($addedChunks KB chunks)"
             } else {
-                "Up to date — checked ${fetched.size} live items"
+                "Live & current — verified ${fetched.size} web items"
             }
 
             prefs.edit()
@@ -289,6 +461,7 @@ class JarvishBotIdManager(
 
             _state.value = _state.value.copy(
                 isSyncing = false,
+                isOnline = true,
                 lastSyncMs = nowMs,
                 totalSyncRuns = runs,
                 totalSavedItems = totalSaved,
@@ -317,14 +490,14 @@ class JarvishBotIdManager(
     fun formatStatusSummary(preferHindi: Boolean = true): String {
         val snap = _state.value
         val stateTxt = when {
-            snap.isSyncing -> if (preferHindi) "abhi internet se data la raha hai" else "currently syncing"
-            snap.autoSyncEnabled -> if (preferHindi) "active hai" else "active"
+            snap.isSyncing -> if (preferHindi) "abhi live internet se sync kar raha hai" else "currently syncing"
+            snap.autoSyncEnabled -> if (preferHindi) "automatic server mode mein active hai" else "active in auto-server mode"
             else -> if (preferHindi) "paused hai" else "paused"
         }
         return if (preferHindi) {
-            "Sir, aapka single bot ID ${snap.botId} ($stateTxt). Isne ab tak ${snap.totalSavedItems} real web items save kiye hain (${snap.recentEntries.size} recent list mein). Last status: ${snap.lastResultMessage}."
+            "Sir, aapka single Bot-Server ${snap.botId} ($stateTxt). Isne ${snap.requestsServed} queries serve ki hain (${snap.cacheServedCount} fast cache/DB, ${snap.webServedCount} live web), avg ${snap.avgLatencyUs} µs, aur ${snap.totalSavedItems} real items auto-save kiye hain."
         } else {
-            "Your single Bot ID ${snap.botId} is $stateTxt with ${snap.totalSavedItems} real web items saved. Latest status: ${snap.lastResultMessage}."
+            "Your single Bot-Server ${snap.botId} is $stateTxt: ${snap.requestsServed} queries served (${snap.cacheServedCount} cache/DB, ${snap.webServedCount} live web), avg ${snap.avgLatencyUs} µs, ${snap.totalSavedItems} saved items."
         }
     }
 
@@ -345,6 +518,105 @@ class JarvishBotIdManager(
 
     private fun cancelPeriodicWorker() {
         WorkManager.getInstance(appContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+    }
+
+    private fun startServerHeartbeatLoop() {
+        if (heartbeatJob?.isActive == true) return
+        heartbeatJob = scope.launch {
+            _state.value = _state.value.copy(isServerLoopRunning = true)
+            try {
+                while (isActive && _state.value.autoSyncEnabled) {
+                    delay(HEARTBEAT_INTERVAL_MS)
+                    if (!_state.value.autoSyncEnabled) break
+                    if (hasActiveInternet() && !_state.value.isSyncing) {
+                        syncNow(reason = "auto_heartbeat")
+                    } else {
+                        _state.value = _state.value.copy(isOnline = hasActiveInternet())
+                    }
+                }
+            } finally {
+                _state.value = _state.value.copy(isServerLoopRunning = false)
+            }
+        }
+    }
+
+    private fun stopServerHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        _state.value = _state.value.copy(isServerLoopRunning = false)
+    }
+
+    private fun registerNetworkWatcher() {
+        if (!networkCallbackRegistered.compareAndSet(false, true)) return
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(request, networkCallback)
+        }.onFailure {
+            networkCallbackRegistered.set(false)
+            Log.w(TAG, "Unable to register network watcher for Bot-Server", it)
+        }
+    }
+
+    private fun saveQueryAnswerAsync(query: String, answer: String, source: String) {
+        scope.launch {
+            val cleanQuery = query.trim().take(120)
+            val cleanAnswer = answer.trim().take(480)
+            if (cleanQuery.length < 3 || cleanAnswer.length < 20) return@launch
+
+            runCatching {
+                knowledgeBase.learnText(
+                    topic = "bot_learned",
+                    source = "bot:${_state.value.botId}:$source",
+                    text = "$cleanQuery: $cleanAnswer",
+                )
+            }
+
+            val entry = BotSavedEntry(
+                id = "learned_${System.currentTimeMillis()}",
+                title = cleanQuery,
+                summary = cleanAnswer,
+                source = "Auto-Learned · $source",
+                url = "",
+                topic = "learned",
+                fetchedAtMs = System.currentTimeMillis(),
+            )
+            val existing = loadEntriesFromDisk()
+            val dedupKey = entryDedupKey(entry)
+            if (existing.any { entryDedupKey(it) == dedupKey }) return@launch
+            val merged = (listOf(entry) + existing).take(MAX_SAVED_ENTRIES)
+            saveEntriesToDisk(merged)
+            val totalSaved = prefs.getLong(KEY_TOTAL_SAVED, 0L) + 1L
+            prefs.edit().putLong(KEY_TOTAL_SAVED, totalSaved).apply()
+            _state.value = _state.value.copy(
+                recentEntries = merged,
+                totalSavedItems = totalSaved,
+            )
+        }
+    }
+
+    private fun recordServeMetrics(query: String, elapsedUs: Long, fromCache: Boolean) {
+        val total = requestsServed.incrementAndGet()
+        val cached = if (fromCache) cacheServed.incrementAndGet() else cacheServed.get()
+        val web = if (!fromCache) webServed.incrementAndGet() else webServed.get()
+        val prevAvg = avgLatencyUs.get()
+        val nextAvg = if (prevAvg <= 0L) elapsedUs else ((prevAvg * 7L) + elapsedUs) / 8L
+        avgLatencyUs.set(nextAvg.coerceAtLeast(1L))
+        prefs.edit()
+            .putLong(KEY_REQUESTS_SERVED, total)
+            .putLong(KEY_CACHE_SERVED, cached)
+            .putLong(KEY_WEB_SERVED, web)
+            .apply()
+        _state.value = _state.value.copy(
+            requestsServed = total,
+            cacheServedCount = cached,
+            webServedCount = web,
+            avgLatencyUs = nextAvg.coerceAtLeast(1L),
+            lastServedQuery = query.take(48),
+        )
     }
 
     // ───────────── Real Zero-Key HTTPS Fetchers ─────────────
@@ -516,7 +788,7 @@ class JarvishBotIdManager(
     ): String? = runCatching {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "JarvishLiveScoutBot/1.0 (Android; ${_state.value.botId})")
+            .header("User-Agent", "JarvishBotServer/1.0 (Android; ${_state.value.botId})")
             .header("Accept", accept)
             .build()
         client.newCall(request).execute().use { response ->
@@ -547,12 +819,15 @@ class JarvishBotIdManager(
         return BotStatusSnapshot(
             botId = id,
             autoSyncEnabled = prefs.getBoolean(KEY_AUTO_SYNC, true),
+            isOnline = hasActiveInternet(),
             focusTopic = prefs.getString(KEY_FOCUS_TOPIC, "").orEmpty(),
             lastSyncMs = prefs.getLong(KEY_LAST_SYNC_MS, 0L),
             totalSyncRuns = prefs.getLong(KEY_TOTAL_RUNS, 0L),
             totalSavedItems = prefs.getLong(KEY_TOTAL_SAVED, 0L),
-            lastResultMessage = prefs.getString(KEY_LAST_MSG, "Ready to gather live internet data")
-                .orEmpty(),
+            requestsServed = prefs.getLong(KEY_REQUESTS_SERVED, 0L),
+            cacheServedCount = prefs.getLong(KEY_CACHE_SERVED, 0L),
+            webServedCount = prefs.getLong(KEY_WEB_SERVED, 0L),
+            lastResultMessage = prefs.getString(KEY_LAST_MSG, "Auto-server standing by").orEmpty(),
             recentEntries = loadEntriesFromDisk(),
         )
     }
@@ -613,6 +888,11 @@ class JarvishBotIdManager(
     private fun entryDedupKey(entry: BotSavedEntry): String =
         entry.title.trim().lowercase(Locale.ROOT).take(80)
 
+    private fun isVolatileQuery(raw: String): Boolean {
+        val lower = raw.lowercase(Locale.ROOT)
+        return VOLATILE_KEYWORDS.any { lower.contains(it) }
+    }
+
     private fun cleanText(raw: String): String =
         raw.replace(HTML_TAG_REGEX, " ")
             .replace(MULTI_SPACE_REGEX, " ")
@@ -627,7 +907,7 @@ class JarvishBotIdManager(
         URLEncoder.encode(value.trim(), StandardCharsets.UTF_8.name())
 
     companion object {
-        private const val TAG = "JarvishBotId"
+        private const val TAG = "JarvishBotServer"
         private const val PREF_NAME = "jarvish_bot_id"
         private const val KEY_BOT_ID = "single_bot_id"
         private const val KEY_AUTO_SYNC = "auto_sync_enabled"
@@ -635,14 +915,25 @@ class JarvishBotIdManager(
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_TOTAL_RUNS = "total_runs"
         private const val KEY_TOTAL_SAVED = "total_saved"
+        private const val KEY_REQUESTS_SERVED = "requests_served"
+        private const val KEY_CACHE_SERVED = "cache_served"
+        private const val KEY_WEB_SERVED = "web_served"
         private const val KEY_LAST_MSG = "last_result_msg"
         private const val FEED_FILE_NAME = "bot_saved_feed.json"
-        private const val MAX_SAVED_ENTRIES = 40
+        private const val MAX_SAVED_ENTRIES = 50
         private const val MAX_RESPONSE_BYTES = 1_200_000L
-        private const val STALE_STARTUP_SYNC_MS = 15L * 60L * 1_000L
+        private const val HEARTBEAT_INTERVAL_MS = 3L * 60L * 1_000L
+        private const val RECONNECT_SYNC_COOLDOWN_MS = 2L * 60L * 1_000L
+        private const val BOT_DB_MIN_SCORE = 0.28f
         const val UNIQUE_WORK_NAME = "jarvish_single_bot_sync"
 
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val TOPIC_PREFIX_REGEX = Regex("^\\[[^\\]]{1,36}\\]\\s*")
+        private val VOLATILE_KEYWORDS = listOf(
+            "time", "samay", "kitne baje", "baje hai", "date", "tarikh", "aaj kya din",
+            "weather", "mausam", "news", "khabar", "score", "price", "stock",
+            "समय", "बजे", "तारीख", "मौसम", "खबर",
+        )
     }
 }

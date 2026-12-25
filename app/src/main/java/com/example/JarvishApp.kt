@@ -192,6 +192,7 @@ class JarvishApp : Application() {
             knowledgeBase = knowledgeBase,
             neuralMesh = neuralMesh,
             microClusterProvider = { microCluster },
+            dataEngineProvider = { dataEngine },
         )
     }
 
@@ -203,6 +204,13 @@ class JarvishApp : Application() {
             n8nEngine = n8nEngine,
             backgroundWorker = backgroundProjectWorker,
             botIdManager = botIdManager,
+        )
+    }
+
+    val threeLayerEngine: com.example.automation.JarvishThreeLayerEngine by lazy {
+        com.example.automation.JarvishThreeLayerEngine(
+            context = this,
+            appHelper = appAndBuildHelper,
         )
     }
 
@@ -237,11 +245,15 @@ class JarvishApp : Application() {
             microCluster = microCluster,
             localApiServer = localApiServer,
             botIdManager = botIdManager,
+            threeLayerEngine = threeLayerEngine,
         )
     }
 
     override fun onCreate() {
         super.onCreate()
+        dataEngine.onWebResult = { query, text, source, emotion ->
+            microCluster.putCache(query, text, source, emotion)
+        }
         localApiServer.start()
         botIdManager.initialize()
     }

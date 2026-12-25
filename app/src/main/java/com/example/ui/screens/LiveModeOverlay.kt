@@ -149,11 +149,13 @@ fun LiveModeOverlay(
         label = "ambient_pulse",
     )
 
-    val centerHeadline = when (voiceState) {
-        LiveVoiceState.LISTENING -> stringResource(R.string.live_state_listening)
-        LiveVoiceState.THINKING -> stringResource(R.string.live_state_thinking)
-        LiveVoiceState.SPEAKING -> stringResource(R.string.live_state_speaking)
-        LiveVoiceState.IDLE -> stringResource(R.string.live_ask_away)
+    val isOutputActive = voiceState == LiveVoiceState.THINKING || voiceState == LiveVoiceState.SPEAKING
+    val centerHeadline = when {
+        voiceState == LiveVoiceState.SPEAKING -> stringResource(R.string.live_state_speaking)
+        voiceState == LiveVoiceState.THINKING -> stringResource(R.string.live_state_thinking)
+        muted -> stringResource(R.string.live_state_muted)
+        voiceState == LiveVoiceState.LISTENING -> stringResource(R.string.live_state_listening)
+        else -> stringResource(R.string.live_ask_away)
     }
 
     val normalizedEmotion = currentEmotion.trim().uppercase()
@@ -396,19 +398,20 @@ fun LiveModeOverlay(
                     modifier = Modifier.padding(bottom = 16.dp),
                 ) {
                     val orbMode = when {
-                        muted -> "IDLE"
                         voiceState == LiveVoiceState.SPEAKING -> "SPEAKING"
                         voiceState == LiveVoiceState.THINKING -> "THINKING"
+                        muted -> "IDLE"
                         voiceState == LiveVoiceState.LISTENING -> "LISTENING"
                         else -> "IDLE"
                     }
                     val orbAmplitude = when {
-                        muted -> 0.10f
                         voiceState == LiveVoiceState.SPEAKING -> maxOf(micLevel, 0.36f)
-                        voiceState == LiveVoiceState.THINKING -> 0.28f
+                        voiceState == LiveVoiceState.THINKING -> 0.32f
+                        muted -> 0.18f
                         voiceState == LiveVoiceState.LISTENING -> micLevel.coerceIn(0.10f, 1.0f)
-                        else -> 0.10f
+                        else -> 0.14f
                     }
+                    val visuallyMuted = muted && !isOutputActive
 
                     Box(
                         modifier = Modifier
@@ -429,7 +432,7 @@ fun LiveModeOverlay(
                             voiceAmplitude = orbAmplitude,
                             orbSize = 248.dp,
                             emotion = normalizedEmotion,
-                            isMuted = muted,
+                            isMuted = visuallyMuted,
                             isScreenSharing = screenShareActive,
                             enableGestures = false,
                             contentDescriptionText = stringResource(R.string.cd_jarvish_core),
@@ -454,6 +457,20 @@ fun LiveModeOverlay(
                             ),
                             color = palette.textPrimary,
                             textAlign = TextAlign.Center,
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = visuallyMuted,
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(120)),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.live_state_muted_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 6.dp, start = 20.dp, end = 20.dp),
                         )
                     }
 

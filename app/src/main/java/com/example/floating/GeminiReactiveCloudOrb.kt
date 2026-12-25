@@ -55,27 +55,28 @@ fun GeminiReactiveCloudOrb(
     contentDescriptionText: String = "Jarvish Cloud Orb",
     onTap: (() -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
+    onLongPress: (() -> Unit)? = null,
     onDrag: ((Float, Float) -> Unit)? = null,
 ) {
     val targetLevel = when {
-        isMuted -> 0.10f
-        mode.equals("IDLE", ignoreCase = true) -> 0.10f
+        isMuted -> 0.16f
+        mode.equals("IDLE", ignoreCase = true) -> 0.14f
         else -> voiceAmplitude.coerceIn(0.10f, 1.0f)
     }
 
-    // Fast spring response so speaking instantly blooms outward and silence contracts smoothly
+    // Fast spring response so speaking or activation instantly blooms outward with zero lag
     val reactiveLevel by animateFloatAsState(
         targetValue = targetLevel,
         animationSpec = spring(
-            dampingRatio = 0.48f,
-            stiffness = 420f,
+            dampingRatio = 0.54f,
+            stiffness = 620f,
         ),
         label = "voice_glow_level",
     )
 
     val normalizedEmotion = emotion.trim().uppercase()
     val targetPrimary = when {
-        isMuted -> Color(0xFF94A3B8)
+        isMuted -> Color(0xFF7DD3FC) // Calm sky standby (clearly alive, not dead grey)
         normalizedEmotion == "EXCITED" -> Color(0xFFF59E0B)
         normalizedEmotion == "HAPPY" -> Color(0xFF10B981)
         normalizedEmotion == "CARING" -> Color(0xFFEC4899)
@@ -83,7 +84,7 @@ fun GeminiReactiveCloudOrb(
         else -> Color(0xFF38BDF8) // Gemini sky cyan
     }
     val targetSecondary = when {
-        isMuted -> Color(0xFFCBD5E1)
+        isMuted -> Color(0xFFA5B4FC) // Soft periwinkle standby
         normalizedEmotion == "EXCITED" -> Color(0xFFF472B6)
         normalizedEmotion == "HAPPY" -> Color(0xFF38BDF8)
         normalizedEmotion == "CARING" -> Color(0xFFC084FC)
@@ -91,7 +92,7 @@ fun GeminiReactiveCloudOrb(
         else -> Color(0xFF818CF8) // Gemini violet-indigo
     }
     val targetDeep = when {
-        isMuted -> Color(0xFF64748B)
+        isMuted -> Color(0xFF60A5FA) // Calm active blue
         normalizedEmotion == "EXCITED" -> Color(0xFFF97316)
         normalizedEmotion == "HAPPY" -> Color(0xFF06B6D4)
         normalizedEmotion == "CARING" -> Color(0xFFF472B6)
@@ -152,11 +153,12 @@ fun GeminiReactiveCloudOrb(
                 }
             }
         }
-        if (onTap != null || onDoubleTap != null) {
+        if (onTap != null || onDoubleTap != null || onLongPress != null) {
             gestureModifier = gestureModifier.pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { onTap?.invoke() },
                     onDoubleTap = { onDoubleTap?.invoke() },
+                    onLongPress = { onLongPress?.invoke() },
                 )
             }
         }
@@ -183,8 +185,8 @@ fun GeminiReactiveCloudOrb(
             // Outer cyan-violet aura expands & brightens strongly as voice level rises ("glow up")
             val haloRadius = (minDim * (0.41f + 0.09f * energy + idleBreath * 0.45f + modeBoost * 0.25f))
                 .coerceAtMost(minDim * 0.50f)
-            val haloAlphaOuter = (if (isMuted) 0.16f else 0.34f + energy * 0.44f + modeBoost).coerceIn(0f, 0.88f)
-            val haloAlphaMid = (if (isMuted) 0.08f else 0.18f + energy * 0.30f).coerceIn(0f, 0.62f)
+            val haloAlphaOuter = (if (isMuted) 0.28f else 0.34f + energy * 0.44f + modeBoost).coerceIn(0f, 0.88f)
+            val haloAlphaMid = (if (isMuted) 0.15f else 0.18f + energy * 0.30f).coerceIn(0f, 0.62f)
 
             drawCircle(
                 brush = Brush.radialGradient(
@@ -219,7 +221,12 @@ fun GeminiReactiveCloudOrb(
             drawCircle(
                 brush = Brush.linearGradient(
                     colors = if (isMuted) {
-                        listOf(Color(0xFFFFFFFF), Color(0xFFE2E8F0), Color(0xFFCBD5E1))
+                        listOf(
+                            Color(0xFFFFFFFF),
+                            Color(0xFFE0F2FE),
+                            primaryColor.copy(alpha = 0.72f),
+                            secondaryColor.copy(alpha = 0.66f),
+                        )
                     } else {
                         listOf(
                             Color(0xFFFFFFFF),
@@ -253,7 +260,7 @@ fun GeminiReactiveCloudOrb(
 
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(primaryColor.copy(alpha = if (isMuted) 0.25f else 0.72f), Color.Transparent),
+                    colors = listOf(primaryColor.copy(alpha = if (isMuted) 0.50f else 0.72f), Color.Transparent),
                     center = leftPuffCenter,
                     radius = coreRadius * (0.68f + 0.16f * energy),
                 ),
@@ -262,7 +269,7 @@ fun GeminiReactiveCloudOrb(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(deepColor.copy(alpha = if (isMuted) 0.20f else 0.65f), Color.Transparent),
+                    colors = listOf(deepColor.copy(alpha = if (isMuted) 0.44f else 0.65f), Color.Transparent),
                     center = midPuffCenter,
                     radius = coreRadius * (0.72f + 0.18f * energy),
                 ),
@@ -271,7 +278,7 @@ fun GeminiReactiveCloudOrb(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(secondaryColor.copy(alpha = if (isMuted) 0.20f else 0.68f), Color.Transparent),
+                    colors = listOf(secondaryColor.copy(alpha = if (isMuted) 0.46f else 0.68f), Color.Transparent),
                     center = rightPuffCenter,
                     radius = coreRadius * (0.66f + 0.15f * energy),
                 ),
@@ -300,11 +307,22 @@ fun GeminiReactiveCloudOrb(
 
             // Crisp specular rim so the orb pops cleanly over bright & dark wallpapers
             drawCircle(
-                color = Color.White.copy(alpha = if (isMuted) 0.55f else (0.72f + energy * 0.26f).coerceAtMost(0.98f)),
+                color = Color.White.copy(alpha = if (isMuted) 0.68f else (0.76f + energy * 0.22f).coerceAtMost(0.98f)),
                 radius = coreRadius,
                 center = center,
-                style = Stroke(width = (minDim * 0.014f).coerceIn(1.5f, 3.2f)),
+                style = Stroke(width = (minDim * 0.015f).coerceIn(1.6f, 3.4f)),
             )
+
+            // Distinct pulsing outer cyan/indigo ring when Screen Share is active so the user clearly
+            // sees outside the app that Jarvish is watching the screen.
+            if (isScreenSharing) {
+                drawCircle(
+                    color = primaryColor.copy(alpha = (0.58f + 0.28f * shimmer).coerceIn(0f, 0.90f)),
+                    radius = (coreRadius + (minDim * 0.032f)).coerceAtMost(minDim * 0.48f),
+                    center = center,
+                    style = Stroke(width = (minDim * 0.022f).coerceIn(2.0f, 4.2f)),
+                )
+            }
         }
     }
 }

@@ -1332,6 +1332,8 @@ class JarvishSmartBrain(
                 .startRepeatLoop(1000L)
             val msg = if (started) {
                 "Ji Sir, har 1 second ka multi-touch loop chalu kar diya."
+            } else if (com.example.services.JarvishAccessibilityService.isEnabledInSettings(appContext)) {
+                com.example.services.JarvishAccessibilityService.ACCESSIBILITY_RECONNECTING_PROMPT
             } else {
                 com.example.services.JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT
             }
@@ -1350,8 +1352,12 @@ class JarvishSmartBrain(
             if (isReadScreen && com.example.services.JarvishServiceBridge.isScreenSharing.value) {
                 return null
             }
-            com.example.services.JarvishAccessibilityService.promptPermissionIfMissing(appContext)
-            val prompt = com.example.services.JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT
+            val prompt = if (com.example.services.JarvishAccessibilityService.isEnabledInSettings(appContext)) {
+                com.example.services.JarvishAccessibilityService.ACCESSIBILITY_RECONNECTING_PROMPT
+            } else {
+                com.example.services.JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+                com.example.services.JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT
+            }
             val formatted = formatReply(prompt, responseMode, BrainIntent.ACTION)
             recordTurn(trimmed, formatted, topic = "Accessibility", intent = BrainIntent.ACTION)
             return SmartBrainStep.Reply(response = formatted, intent = BrainIntent.ACTION)

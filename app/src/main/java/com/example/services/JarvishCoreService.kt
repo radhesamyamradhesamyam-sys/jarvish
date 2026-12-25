@@ -88,16 +88,31 @@ class JarvishCoreService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_ASK_VOICE -> {
+                ensureOverlayAliveIfPermitted(mode = "LISTENING", amplitude = 0.32f)
                 if (promoteToForegroundSafely()) {
                     JarvishServiceBridge.setCoreServiceRunning(true)
                     ensureBackgroundVoiceReady()
-                    triggerVoiceAsk()
+                    val handoffDelayMs = intent.getLongExtra(EXTRA_HANDOFF_DELAY_MS, 0L)
+                        .coerceIn(0L, 1200L)
+                    if (handoffDelayMs > 0L) {
+                        // Brief delay lets MainActivity's SpeechRecognizer/AudioRecord finish releasing mic HAL
+                        mainHandler.postDelayed({
+                            if (startedForeground && !JarvishServiceBridge.isAppInForeground.value &&
+                                !JarvishServiceBridge.isMicMuted.value
+                            ) {
+                                triggerVoiceAsk()
+                            }
+                        }, handoffDelayMs)
+                    } else {
+                        triggerVoiceAsk()
+                    }
                 } else {
                     stopAllAndSelf()
                 }
                 return START_NOT_STICKY
             }
             ACTION_SCREEN_VISION -> {
+                ensureOverlayAliveIfPermitted(mode = "THINKING", amplitude = 0.38f)
                 if (promoteToForegroundSafely()) {
                     JarvishServiceBridge.setCoreServiceRunning(true)
                     ensureBackgroundVoiceReady()
@@ -165,10 +180,17 @@ class JarvishCoreService : Service() {
         }
     }
 
-    private fun ensureOverlayAliveIfPermitted() {
+    private fun ensureOverlayAliveIfPermitted(
+        mode: String = "LISTENING",
+        amplitude: Float = 0.32f,
+    ) {
         val app = application as? JarvishApp ?: return
-        if (app.crashAndWakeGuard.hasOverlayPermission() && !com.example.floating.JarvishInstantOrbService.isRunning) {
-            com.example.floating.JarvishInstantOrbService.start(this)
+        if (app.crashAndWakeGuard.hasOverlayPermission()) {
+            com.example.floating.JarvishInstantOrbService.start(
+                context = this,
+                mode = mode,
+                amplitude = amplitude,
+            )
         }
     }
 
@@ -194,8 +216,7 @@ class JarvishCoreService : Service() {
                     app.crashAndWakeGuard.stopWakeMonitor()
                     JarvishServiceBridge.setVoiceActive(true)
                     JarvishServiceBridge.setVoiceAmplitude(0.28f)
-                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
-                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.28f
+                    ensureOverlayAliveIfPermitted(mode = "LISTENING", amplitude = 0.28f)
                 }
 
                 override fun onRmsLevelChanged(level: Float) {
@@ -217,7 +238,7 @@ class JarvishCoreService : Service() {
                         val lang = settings.getVoiceLanguage()
                         val sharingActive = JarvishServiceBridge.isScreenSharing.value
                         if (sharingActive) {
-                            JarvishScreenCaptureService.captureFrameNow(waitMs = 350L)
+                            JarvishScreenCaptureService.captureFrameNow(waitMs = 650L)
                         }
                         val result = runCatching {
                             app.hybridBrain.process(
@@ -282,25 +303,35 @@ class JarvishCoreService : Service() {
                 override fun onIdle() {
                     JarvishServiceBridge.setVoiceActive(false)
                     com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
-                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.14f
                     if (JarvishServiceBridge.isMicMuted.value) {
                         // Only the mic is muted; keep JarvishCoreService alive until unmuted or explicitly stopped.
                         return
                     }
-                    if (!JarvishServiceBridge.isScreenSharing.value) {
+                    if (!JarvishServiceBridge.isScreenSharing.value && JarvishServiceBridge.isAppInForeground.value) {
                         stopVoiceServiceOnly()
+                    } else if (JarvishServiceBridge.isScreenSharing.value) {
+                        scheduleWakeRearm(delayMs = 950L)
                     } else {
-                        scheduleWakeRearm()
+                        stopVoiceServiceOnly()
                     }
+                }
+
+                override fun onVoiceBargeIn() {
+                    mainHandler.removeCallbacks(wakeRearmRunnable)
+                    JarvishServiceBridge.setVoiceActive(true)
+                    JarvishServiceBridge.setVoiceAmplitude(0.56f)
+                    com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
+                    com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.56f
                 }
             },
         ).apply {
             setLanguageTag(settings.getVoiceLanguage())
-            setAutoListenLoopEnabled(settings.isAutoListenLoopEnabled() || JarvishServiceBridge.isScreenSharing.value)
+            setAutoListenLoopEnabled(true)
         }
     }
 
-    private fun scheduleWakeRearm(delayMs: Long = 700L) {
+    private fun scheduleWakeRearm(delayMs: Long = 950L) {
         mainHandler.removeCallbacks(wakeRearmRunnable)
         mainHandler.postDelayed(wakeRearmRunnable, delayMs)
     }
@@ -308,13 +339,18 @@ class JarvishCoreService : Service() {
     private fun armWakeMonitorIfEligible() {
         val app = application as? JarvishApp ?: return
         if (!startedForeground) return
-        if (!app.settingsManager.isHandsFreeWakeEnabled()) return
+        if (JarvishServiceBridge.isAppInForeground.value) return
         if (JarvishServiceBridge.isMicMuted.value || JarvishServiceBridge.isVoiceActive.value) return
+        if (tts?.isSpeaking() == true) return
+        if (!JarvishServiceBridge.isScreenSharing.value) return
         if (!app.crashAndWakeGuard.canRunVoice(this)) return
 
-        app.crashAndWakeGuard.startHandsFreeWakeMonitor {
-            if (!startedForeground || JarvishServiceBridge.isMicMuted.value) return@startHandsFreeWakeMonitor
-            triggerVoiceAsk()
+        // Resume continuous SpeechRecognizer cleanly when outside the app during Screen Share
+        // (startHandsFreeWakeMonitor is intentionally a no-op to avoid duplicate AudioRecord conflicts).
+        val controller = voiceLoopController ?: return
+        if (controller.isRecognitionAvailable()) {
+            Log.i(TAG, "Auto-recovering background mic listener during Screen Share")
+            controller.bargeInAndListen()
         }
     }
 
@@ -341,7 +377,7 @@ class JarvishCoreService : Service() {
         com.example.floating.JarvishInstantOrbService.liveModeState.value = "THINKING"
         serviceScope.launch {
             val lang = app.settingsManager.getVoiceLanguage()
-            val frame = JarvishScreenCaptureService.captureFrameNow(waitMs = 500L)
+            val frame = JarvishScreenCaptureService.captureFrameNow(waitMs = 700L)
             if (frame == null && !JarvishServiceBridge.isScreenSharing.value) {
                 JarvishTaskExecutor.runOnMain {
                     voiceLoopController?.speakReply(
@@ -470,6 +506,7 @@ class JarvishCoreService : Service() {
         const val ACTION_ASK_VOICE = "com.example.action.CORE_SERVICE_ASK_VOICE"
         const val ACTION_SCREEN_VISION = "com.example.action.CORE_SERVICE_SCREEN_VISION"
         const val EXTRA_ACTIVE_TASK = "com.example.extra.CORE_SERVICE_ACTIVE_TASK"
+        const val EXTRA_HANDOFF_DELAY_MS = "com.example.extra.CORE_SERVICE_HANDOFF_DELAY_MS"
 
         @JvmStatic
         @JvmOverloads
@@ -483,14 +520,26 @@ class JarvishCoreService : Service() {
                 putExtra(EXTRA_ACTIVE_TASK, isActiveTask)
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { err ->
+                    Log.w(TAG, "startForegroundService failed for ACTION_START, falling back", err)
+                    runCatching { context.startService(intent) }
+                }
         }
 
         @JvmStatic
-        fun askVoice(context: Context) {
+        @JvmOverloads
+        fun askVoice(context: Context, handoffDelayMs: Long = 0L) {
             val intent = Intent(context, JarvishCoreService::class.java).apply {
                 action = ACTION_ASK_VOICE
+                if (handoffDelayMs > 0L) {
+                    putExtra(EXTRA_HANDOFF_DELAY_MS, handoffDelayMs)
+                }
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { err ->
+                    Log.w(TAG, "startForegroundService failed for ACTION_ASK_VOICE, falling back", err)
+                    runCatching { context.startService(intent) }
+                }
         }
 
         @JvmStatic
@@ -508,6 +557,10 @@ class JarvishCoreService : Service() {
                 action = ACTION_SCREEN_VISION
             }
             runCatching { ContextCompat.startForegroundService(context, intent) }
+                .onFailure { err ->
+                    Log.w(TAG, "startForegroundService failed for ACTION_SCREEN_VISION, falling back", err)
+                    runCatching { context.startService(intent) }
+                }
         }
 
         @JvmStatic

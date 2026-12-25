@@ -55,8 +55,13 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PresentToAll
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -191,6 +196,250 @@ fun JarvishTopBar(
                 tint = palette.textPrimary,
                 modifier = Modifier.size(24.dp),
             )
+        }
+    }
+}
+
+/**
+ * Clean dual-mode bar switching between:
+ *  - Mode 1: Talk ("Bol kar" conversational assistant)
+ *  - Mode 2: Auto-Pilot (one-prompt autonomous execution with 1x..5x speed selector)
+ */
+@Composable
+fun JarvishModeAndSpeedBar(
+    operatingMode: com.example.services.JarvishServiceBridge.JarvishOperatingMode,
+    speedMultiplier: Int,
+    autoPilotState: com.example.services.JarvishServiceBridge.AutoPilotState,
+    onSelectMode: (com.example.services.JarvishServiceBridge.JarvishOperatingMode) -> Unit,
+    onSelectSpeed: (Int) -> Unit,
+    onTogglePause: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = JarvishHudColors
+    val isAutoPilot = operatingMode == com.example.services.JarvishServiceBridge.JarvishOperatingMode.AUTOPILOT
+    val haptic = LocalHapticFeedback.current
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.background)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = palette.surfaceGlass,
+            border = BorderStroke(1.dp, palette.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 420.dp)
+                .testTag("dual_mode_switcher"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Mode 1: Talk
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (!isAutoPilot) palette.accentCyan.copy(alpha = if (palette.isDark) 0.24f else 0.16f) else Color.Transparent,
+                    border = if (!isAutoPilot) BorderStroke(1.dp, palette.accentCyan.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMode(com.example.services.JarvishServiceBridge.JarvishOperatingMode.TALK)
+                        }
+                        .testTag("mode_talk_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RecordVoiceOver,
+                            contentDescription = stringResource(R.string.cd_mode_talk),
+                            tint = if (!isAutoPilot) palette.accentCyan else palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.mode_talk),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (!isAutoPilot) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (!isAutoPilot) palette.textPrimary else palette.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Mode 2: Auto-Pilot
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (isAutoPilot) palette.accentCyan.copy(alpha = if (palette.isDark) 0.24f else 0.16f) else Color.Transparent,
+                    border = if (isAutoPilot) BorderStroke(1.dp, palette.accentCyan.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectMode(com.example.services.JarvishServiceBridge.JarvishOperatingMode.AUTOPILOT)
+                        }
+                        .testTag("mode_autopilot_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoMode,
+                            contentDescription = stringResource(R.string.cd_mode_autopilot),
+                            tint = if (isAutoPilot) palette.accentCyan else palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.mode_autopilot),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (isAutoPilot) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = if (isAutoPilot) palette.textPrimary else palette.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Smooth 1x..5x speed selector visible in Auto-Pilot mode or while running
+        AnimatedVisibility(visible = isAutoPilot || autoPilotState.isRunning) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .padding(top = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.mode_speed_label),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = palette.textSecondary,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        for (lvl in 1..5) {
+                            val selected = speedMultiplier == lvl
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectSpeed(lvl)
+                                    }
+                                    .testTag("autopilot_speed_${lvl}x"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) palette.accentCyan else palette.surfaceGlass,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) palette.accentCyan else palette.glassBorder,
+                                    ),
+                                ) {
+                                    Text(
+                                        text = "${lvl}x",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                        ),
+                                        color = if (selected) Color.White else palette.textPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Live Auto-Pilot run strip with Pause/Resume & Stop controls
+                if (autoPilotState.isRunning) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = palette.accentSoft,
+                        border = BorderStroke(1.dp, palette.accentCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("autopilot_status_strip"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (autoPilotState.isPaused) Color(0xFFF59E0B) else palette.success),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${autoPilotState.domain} ${autoPilotState.speedMultiplier}x · ${autoPilotState.currentStep}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onTogglePause,
+                                modifier = Modifier.testTag("autopilot_inline_pause_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (autoPilotState.isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                    contentDescription = stringResource(R.string.cd_autopilot_pause),
+                                    tint = palette.textPrimary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            IconButton(
+                                onClick = onStop,
+                                modifier = Modifier.testTag("autopilot_inline_stop_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = stringResource(R.string.cd_autopilot_stop),
+                                    tint = palette.danger,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -614,6 +863,7 @@ fun JarvishFloatingInputBar(
     pendingAttachment: PendingAttachment?,
     isListening: Boolean,
     micLevel: Float,
+    isAutoPilotMode: Boolean = false,
     onInputChanged: (String) -> Unit,
     onAttachmentClick: () -> Unit,
     onRemoveAttachment: () -> Unit,
@@ -812,13 +1062,13 @@ fun JarvishFloatingInputBar(
                         ) {
                             if (inputText.isEmpty()) {
                                 Text(
-                                    text = if (isListening) {
-                                        stringResource(R.string.voice_listening_hint)
-                                    } else {
-                                        stringResource(R.string.input_placeholder)
+                                    text = when {
+                                        isListening -> stringResource(R.string.voice_listening_hint)
+                                        isAutoPilotMode -> stringResource(R.string.mode_autopilot_placeholder)
+                                        else -> stringResource(R.string.input_placeholder)
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isListening) palette.accentCyan else palette.textSecondary,
+                                    color = if (isListening || isAutoPilotMode) palette.accentCyan else palette.textSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

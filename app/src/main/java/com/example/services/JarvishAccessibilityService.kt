@@ -12,11 +12,14 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
+import android.text.TextUtils
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.UshaSystemPermissions
 import com.example.util.JarvishClipboardHelper
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
@@ -377,10 +380,10 @@ class JarvishAccessibilityService : AccessibilityService() {
         val target = bestNode ?: return false
         if (bestScore < MIN_CLICK_SCORE) return false
 
-        // Climb to clickable ancestor if the matched text sits inside a button/tab container
+        // Climb to clickable ancestor if the matched text sits inside a button/tab/card container
         var clickable: AccessibilityNodeInfo? = target
         var depth = 0
-        while (clickable != null && !clickable.isClickable && depth < 5) {
+        while (clickable != null && !clickable.isClickable && depth < 8) {
             clickable = clickable.parent
             depth++
         }
@@ -392,7 +395,7 @@ class JarvishAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Human-like center tap fallback (works on custom Compose/Flutter/YouTube/game widgets)
+        // Human-like center tap fallback (works on custom Compose/Flutter/YouTube/game/link widgets)
         val tapRect = if (!bestRect.isEmpty) {
             bestRect
         } else {
@@ -412,6 +415,7 @@ class JarvishAccessibilityService : AccessibilityService() {
 
     /**
      * Same as [clickNodeByText] but returns the matched element label for natural confirmations.
+     * Falls back to clicking the first visible URL node when the user asks to click a "link".
      */
     fun clickNodeAndGetLabel(query: String): String? {
         val roots = collectAllRoots()
@@ -419,6 +423,7 @@ class JarvishAccessibilityService : AccessibilityService() {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return null
 
+        val lowerQuery = trimmed.lowercase(Locale.ROOT)
         val candidateTerms = expandClickSynonyms(trimmed)
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
@@ -437,13 +442,19 @@ class JarvishAccessibilityService : AccessibilityService() {
             }
         }
 
+        if ((bestNode == null || bestScore < MIN_CLICK_SCORE) &&
+            (lowerQuery.contains("link") || lowerQuery.contains("url") || lowerQuery.contains("लिंक"))
+        ) {
+            return clickFirstVisibleLink()
+        }
+
         val target = bestNode ?: return null
         if (bestScore < MIN_CLICK_SCORE) return null
 
         val matchedLabel = extractNodeLabel(target).ifBlank { trimmed }.take(40)
         var clickable: AccessibilityNodeInfo? = target
         var depth = 0
-        while (clickable != null && !clickable.isClickable && depth < 5) {
+        while (clickable != null && !clickable.isClickable && depth < 8) {
             clickable = clickable.parent
             depth++
         }
@@ -471,6 +482,60 @@ class JarvishAccessibilityService : AccessibilityService() {
             }
         }
         return if (ok) matchedLabel else null
+    }
+
+    /**
+     * Finds and taps the first visible clickable URL/link on the current screen.
+     */
+    fun clickFirstVisibleLink(): String? {
+        val roots = collectAllRoots()
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        for (root in roots) {
+            val urlNode = findFirstUrlNode(root) ?: continue
+            val rect = Rect()
+            urlNode.getBoundsInScreen(rect)
+            val label = extractNodeLabel(urlNode).ifBlank { "link" }.take(40)
+            var clickable: AccessibilityNodeInfo? = urlNode
+            var depth = 0
+            while (clickable != null && !clickable.isClickable && depth < 8) {
+                clickable = clickable.parent
+                depth++
+            }
+            val tapped = if (clickable != null && clickable.isClickable && clickable.isEnabled &&
+                runCatching { clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)
+            ) {
+                true
+            } else if (!rect.isEmpty) {
+                performTap(
+                    rect.exactCenterX().coerceIn(8f, w - 8f),
+                    rect.exactCenterY().coerceIn(8f, h - 8f),
+                    durationMs = 85L,
+                )
+            } else {
+                false
+            }
+            if (tapped) return label
+        }
+        return openFirstVisibleLink()
+    }
+
+    private fun findFirstUrlNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        if (URL_REGEX.containsMatchIn(text) || URL_REGEX.containsMatchIn(desc)) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (!rect.isEmpty && runCatching { node.isVisibleToUser }.getOrDefault(true)) {
+                return node
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            findFirstUrlNode(child)?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -701,6 +766,54 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     /**
+     * Simultaneous combo gesture: drags a joystick/camera finger from [swipeStart] to [swipeEnd]
+     * WHILE tapping/holding 1..4 action buttons ([tapPoints]) at the exact same instant (e.g., move + fire/jump in games).
+     */
+    fun performComboSwipeAndTap(
+        swipeStart: Pair<Float, Float>,
+        swipeEnd: Pair<Float, Float>,
+        tapPoints: List<Pair<Float, Float>>,
+        durationMs: Long = 280L,
+    ): Boolean {
+        val safeDur = durationMs.coerceIn(50L, 4_000L)
+        val strokes = mutableListOf<Pair<Path, Long>>()
+        strokes.add(
+            Path().apply {
+                moveTo(swipeStart.first, swipeStart.second)
+                lineTo(swipeEnd.first, swipeEnd.second)
+            } to safeDur,
+        )
+        tapPoints.take(MAX_SIMULTANEOUS_FINGERS - 1).forEach { (tx, ty) ->
+            strokes.add(
+                Path().apply {
+                    moveTo(tx, ty)
+                    lineTo(tx + 0.5f, ty + 0.5f)
+                } to safeDur.coerceAtMost(240L).coerceAtLeast(45L),
+            )
+        }
+        return performMultiTouchGesture(strokes)
+    }
+
+    /**
+     * Draws a smooth continuous multi-point stroke path (used for 2D animation frames, drawing apps, or curved drags).
+     */
+    fun performDrawPath(
+        points: List<Pair<Float, Float>>,
+        durationMs: Long = 450L,
+    ): Boolean {
+        if (points.size < 2) return false
+        val path = Path().apply {
+            val first = points.first()
+            moveTo(first.first, first.second)
+            for (i in 1 until points.size) {
+                val p = points[i]
+                lineTo(p.first, p.second)
+            }
+        }
+        return performMultiTouchGesture(listOf(path to durationMs.coerceIn(80L, 4_000L)))
+    }
+
+    /**
      * Convenience overload accepting raw `[x, y]` coordinate pairs for simultaneous multi-touch taps.
      */
     fun performMultiTouch(points: Array<FloatArray>, durationMs: Long = 90L): Boolean {
@@ -902,19 +1015,25 @@ class JarvishAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "JarvishAccessibility"
         private const val MAX_SIMULTANEOUS_FINGERS = 5
-        private const val MIN_CLICK_SCORE = 55
+        private const val MIN_CLICK_SCORE = 48
         private val URL_REGEX = Regex(
             "(?:https?://)?(?:www\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.(?:com|in|org|net|io|co|gov|edu|ai|app)(?:/[A-Za-z0-9\\-._~:/?#\\[\\]@!$&'()*+,;=%]*)?",
             RegexOption.IGNORE_CASE,
         )
 
         private val CLICK_SYNONYM_GROUPS: List<Pair<List<String>, List<String>>> = listOf(
-            listOf("profile", "प्रोफाइल", "प्रोफ़ाइल", "account", "अकाउंट", "channel", "चैनल", "you tab", "my account") to
-                listOf("you", "profile", "account", "me", "my account", "channel", "avatar", "switch account", "signed in", "आप", "प्रोफ़ाइल", "खाता"),
+            listOf("profile", "प्रोफाइल", "प्रोफ़ाइल", "account", "अकाउंट", "channel", "चैनल", "you tab", "my account", "dp") to
+                listOf("you", "profile", "account", "me", "my account", "my profile", "channel", "your channel", "avatar", "switch account", "signed in", "user", "आप", "प्रोफ़ाइल", "खाता"),
             listOf("setting", "settings", "सेटिंग", "सेटिंग्स", "preferences") to
                 listOf("settings", "setting", "options", "preferences", "app settings", "सेटिंग्स", "सेटिंग", "विकल्प"),
-            listOf("search", "सर्च", "khoj", "khojo", "find") to
-                listOf("search", "explore", "find", "खोजें", "सर्च"),
+            listOf("search", "सर्च", "khoj", "khojo", "find", "search bar", "search box") to
+                listOf("search", "search bar", "search box", "search_src_text", "explore", "find", "query", "type here", "खोजें", "सर्च"),
+            listOf("project", "projects", "प्रोजेक्ट", "new project", "create project") to
+                listOf("project", "projects", "new project", "create project", "my projects", "new", "create", "add", "प्रोजेक्ट"),
+            listOf("video", "videos", "वीडियो", "watch", "clip") to
+                listOf("video", "videos", "watch", "play video", "play", "shorts", "reels", "वीडियो"),
+            listOf("link", "links", "लिंक", "url", "website") to
+                listOf("link", "open link", "http", "https", "www", "visit", "open", "लिंक"),
             listOf("notification", "notifications", "bell", "घंटी", "नोटिफिकेशन", "alerts") to
                 listOf("notifications", "notification", "alerts", "activity", "bell", "सूचना", "नोटिफिकेशन"),
             listOf("home", "होम") to listOf("home", "होम"),
@@ -953,6 +1072,8 @@ class JarvishAccessibilityService : AccessibilityService() {
 
         const val ACCESSIBILITY_PERMISSION_PROMPT =
             "Sir, screen control ke liye Accessibility permission on kijiye"
+        const val ACCESSIBILITY_RECONNECTING_PROMPT =
+            "Sir, Accessibility ON hai — bas reconnect ho rahi hai, 1 second baad dubara kahiye."
 
         @Volatile
         var instance: JarvishAccessibilityService? = null
@@ -963,8 +1084,50 @@ class JarvishAccessibilityService : AccessibilityService() {
             get() = instance != null
 
         @JvmStatic
+        fun isEnabledInSettings(context: Context): Boolean {
+            if (instance != null) return true
+            if (UshaSystemPermissions.isAccessibilityEnabled(context, JarvishAccessibilityService::class.java)) {
+                return true
+            }
+            return runCatching {
+                val enabled = Settings.Secure.getInt(
+                    context.contentResolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    0,
+                )
+                if (enabled != 1) return@runCatching false
+                val settingValue = Settings.Secure.getString(
+                    context.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ) ?: return@runCatching false
+                val splitter = TextUtils.SimpleStringSplitter(':')
+                splitter.setString(settingValue)
+                while (splitter.hasNext()) {
+                    if (splitter.next().startsWith(context.packageName + "/")) return@runCatching true
+                }
+                false
+            }.getOrDefault(false)
+        }
+
+        suspend fun awaitConnected(context: Context, maxWaitMs: Long = 1000L): JarvishAccessibilityService? {
+            instance?.let { return it }
+            if (!isEnabledInSettings(context)) return null
+            val deadline = System.currentTimeMillis() + maxWaitMs.coerceIn(100L, 2500L)
+            while (System.currentTimeMillis() < deadline) {
+                instance?.let { return it }
+                delay(50L)
+            }
+            return instance
+        }
+
+        @JvmStatic
         fun promptPermissionIfMissing(context: Context): Boolean {
             if (instance != null) return false
+            // Never yank user out to Android Settings if Accessibility is already ON (just rebinding on OEM ROMs)
+            if (isEnabledInSettings(context)) {
+                Log.i(TAG, "Accessibility is enabled in Settings and reconnecting — skipping Settings redirect")
+                return false
+            }
             UshaSystemPermissions.openAccessibilitySettings(context)
             return true
         }

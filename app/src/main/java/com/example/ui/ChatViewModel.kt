@@ -130,6 +130,21 @@ class ChatViewModel(
             }
         }
         viewModelScope.launch {
+            JarvishServiceBridge.operatingMode.collect { mode ->
+                _uiState.update { it.copy(operatingMode = mode) }
+            }
+        }
+        viewModelScope.launch {
+            JarvishServiceBridge.autoPilotSpeedMultiplier.collect { speed ->
+                _uiState.update { it.copy(autoPilotSpeed = speed) }
+            }
+        }
+        viewModelScope.launch {
+            JarvishServiceBridge.autoPilotState.collect { ap ->
+                _uiState.update { it.copy(autoPilotState = ap) }
+            }
+        }
+        viewModelScope.launch {
             repository.voiceLanguage.collect { lang ->
                 val synced = if (settingsManager.getVoiceLanguage().startsWith("hi")) {
                     VoiceLanguage.HINDI
@@ -542,6 +557,25 @@ class ChatViewModel(
     fun setHudDarkMode(enabled: Boolean) {
         settingsManager.setHudDarkMode(enabled)
         _uiState.update { it.copy(isHudDarkMode = enabled) }
+    }
+
+    fun setOperatingMode(mode: JarvishServiceBridge.JarvishOperatingMode) {
+        JarvishServiceBridge.setOperatingMode(mode)
+        _uiState.update { it.copy(operatingMode = mode) }
+    }
+
+    fun setAutoPilotSpeed(multiplier: Int) {
+        val clamped = multiplier.coerceIn(1, 5)
+        JarvishServiceBridge.setAutoPilotSpeedMultiplier(clamped)
+        _uiState.update { it.copy(autoPilotSpeed = clamped) }
+    }
+
+    fun toggleAutoPilotPause() {
+        JarvishServiceBridge.onAutoPilotPauseToggleRequested?.invoke()
+    }
+
+    fun stopAutoPilot() {
+        JarvishServiceBridge.onAutoPilotStopRequested?.invoke()
     }
 
     fun setHandsFreeWakeEnabled(enabled: Boolean) {

@@ -67,6 +67,48 @@ object JarvishServiceBridge {
         _isAdvanceModeEnabled.value = enabled
     }
 
+    enum class JarvishOperatingMode {
+        TALK,
+        AUTOPILOT,
+    }
+
+    data class AutoPilotState(
+        val isRunning: Boolean = false,
+        val isPaused: Boolean = false,
+        val goal: String = "",
+        val domain: String = "GENERAL",
+        val targetApp: String? = null,
+        val currentStep: String = "",
+        val stepCount: Int = 0,
+        val speedMultiplier: Int = 2,
+        val lastAction: String = "",
+        val elapsedSec: Int = 0,
+    )
+
+    private val _operatingMode = MutableStateFlow(JarvishOperatingMode.TALK)
+    val operatingMode: StateFlow<JarvishOperatingMode> = _operatingMode.asStateFlow()
+
+    fun setOperatingMode(mode: JarvishOperatingMode) {
+        _operatingMode.value = mode
+    }
+
+    private val _autoPilotSpeedMultiplier = MutableStateFlow(2)
+    val autoPilotSpeedMultiplier: StateFlow<Int> = _autoPilotSpeedMultiplier.asStateFlow()
+
+    fun setAutoPilotSpeedMultiplier(multiplier: Int) {
+        val clamped = multiplier.coerceIn(1, 5)
+        _autoPilotSpeedMultiplier.value = clamped
+        _autoPilotState.value = _autoPilotState.value.copy(speedMultiplier = clamped)
+        onAutoPilotSpeedChanged?.invoke(clamped)
+    }
+
+    private val _autoPilotState = MutableStateFlow(AutoPilotState())
+    val autoPilotState: StateFlow<AutoPilotState> = _autoPilotState.asStateFlow()
+
+    fun updateAutoPilotState(state: AutoPilotState) {
+        _autoPilotState.value = state.copy(speedMultiplier = state.speedMultiplier.coerceIn(1, 5))
+    }
+
     var onMuteToggleRequested: ((Boolean) -> Unit)? = null
     var onStopScreenShareRequested: (() -> Unit)? = null
     var onVoiceAskRequested: (() -> Unit)? = null
@@ -76,6 +118,9 @@ object JarvishServiceBridge {
     var onClearChatsRequested: (() -> Unit)? = null
     var onVoiceTuningRequested: ((pitch: Float?, speed: Float?, languageTag: String?) -> Unit)? = null
     var onAdvanceModeChangeRequested: ((enabled: Boolean) -> Unit)? = null
+    var onAutoPilotStopRequested: (() -> Unit)? = null
+    var onAutoPilotPauseToggleRequested: (() -> Unit)? = null
+    var onAutoPilotSpeedChanged: ((Int) -> Unit)? = null
 
     fun setRequestedBrightness(level: Float) {
         _requestedBrightness.value = level.coerceIn(0.05f, 1.0f)

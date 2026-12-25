@@ -75,6 +75,20 @@ data class ScreenActionPlan(
     val spokenReply: String = "",
 )
 
+data class AutoPilotActionPlan(
+    val action: String, // TAP, LONG_PRESS, SWIPE, MULTI_TAP, MULTI_HOLD, COMBO_SWIPE_TAP, DRAW_PATH, CLICK_TEXT, TYPE_TEXT, SCROLL_DOWN, SCROLL_UP, PINCH_IN, PINCH_OUT, BACK, HOME, WAIT, DONE
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    val x2: Float = 0.5f,
+    val y2: Float = 0.5f,
+    val points: List<Pair<Float, Float>> = emptyList(),
+    val targetText: String = "",
+    val inputText: String = "",
+    val durationMs: Long = 120L,
+    val reason: String = "",
+    val isDone: Boolean = false,
+)
+
 /**
  * Firebase AI Logic brain for Jarvish (no API key required — secured via App Check).
  * - Uses gemini-4-hydrogen (ThinkingLevel.LOW) with automatic failover to
@@ -98,10 +112,11 @@ class JarvishGeminiBrain(
         modelName: String,
         level: ThinkingLevel,
         instructionText: String,
+        enableSearchTool: Boolean = true,
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         systemInstruction = content { text(instructionText) },
-        tools = listOf(Tool.googleSearch()),
+        tools = if (enableSearchTool) listOf(Tool.googleSearch()) else null,
         generationConfig = generationConfig {
             temperature = 0.85f
             topP = 0.95f
@@ -112,16 +127,28 @@ class JarvishGeminiBrain(
     )
 
     private val primaryTextModel by lazy {
-        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, TEXT_SYSTEM_INSTRUCTION)
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, TEXT_SYSTEM_INSTRUCTION, enableSearchTool = true)
     }
     private val fallbackTextModel by lazy {
-        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, TEXT_SYSTEM_INSTRUCTION)
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, TEXT_SYSTEM_INSTRUCTION, enableSearchTool = true)
+    }
+    private val plainPrimaryTextModel by lazy {
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, TEXT_SYSTEM_INSTRUCTION, enableSearchTool = false)
+    }
+    private val plainFallbackTextModel by lazy {
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, TEXT_SYSTEM_INSTRUCTION, enableSearchTool = false)
     }
     private val primaryVoiceModel by lazy {
-        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, VOICE_SYSTEM_INSTRUCTION)
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, VOICE_SYSTEM_INSTRUCTION, enableSearchTool = true)
     }
     private val fallbackVoiceModel by lazy {
-        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, VOICE_SYSTEM_INSTRUCTION)
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, VOICE_SYSTEM_INSTRUCTION, enableSearchTool = true)
+    }
+    private val plainPrimaryVoiceModel by lazy {
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, VOICE_SYSTEM_INSTRUCTION, enableSearchTool = false)
+    }
+    private val plainFallbackVoiceModel by lazy {
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, VOICE_SYSTEM_INSTRUCTION, enableSearchTool = false)
     }
     private val primaryVisionActionModel by lazy {
         Firebase.ai.generativeModel(
@@ -149,6 +176,36 @@ class JarvishGeminiBrain(
                 maxOutputTokens = 4096
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+        )
+    }
+    private val primaryAutoPilotModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL,
+            systemInstruction = content { text(AUTOPILOT_SYSTEM_INSTRUCTION) },
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                topP = 0.9f
+                responseMimeType = "application/json"
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+        )
+    }
+    private val backupAutoPilotModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL,
+            systemInstruction = content { text(AUTOPILOT_SYSTEM_INSTRUCTION) },
+            generationConfig = generationConfig {
+                temperature = 0.15f
+                topP = 0.9f
+                responseMimeType = "application/json"
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
                 }
             },
         )
@@ -328,35 +385,50 @@ class JarvishGeminiBrain(
         val promptWithHint = buildPromptWithHint(cleanedPrompt, !userPrefersEnglish)
         val primary = if (isVoiceMode) primaryVoiceModel else primaryTextModel
         val fallback = if (isVoiceMode) fallbackVoiceModel else fallbackTextModel
+        val plainPrimary = if (isVoiceMode) plainPrimaryVoiceModel else plainPrimaryTextModel
+        val plainFallback = if (isVoiceMode) plainFallbackVoiceModel else plainFallbackTextModel
         val snapshotHistory = synchronized(historyLock) { chatHistory.toList() }
 
-        return@withContext try {
-            val rawFullText = runWithFallback(primary, fallback) { model ->
-                val chat = model.startChat(history = snapshotHistory)
-                val buffer = StringBuilder()
-                chat.sendMessageStream(promptWithHint).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        buffer.append(delta)
-                        if (onPartialChunk != null) {
-                            val current = buffer.toString()
-                            val trimmedStart = current.trimStart()
-                            // Hold partial tag until ']' arrives so raw "[HAP" never flickers in UI
-                            if (!(trimmedStart.startsWith("[") && !trimmedStart.contains(']') && trimmedStart.length <= 16)) {
-                                val (emotion, clean) = extractEmotionAndCleanText(current)
-                                val safeClean = if (isVoiceMode) {
-                                    JarvishResponseFormatter.stripMarkdownForSpeech(clean)
-                                } else {
-                                    clean
-                                }
-                                if (safeClean.isNotBlank()) {
-                                    onPartialChunk(JarvishResponseChunk(emotion, safeClean))
-                                }
+        val runStream: suspend (GenerativeModel) -> String = { model ->
+            val chat = model.startChat(history = snapshotHistory)
+            val buffer = StringBuilder()
+            chat.sendMessageStream(promptWithHint).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    if (onPartialChunk != null) {
+                        val current = buffer.toString()
+                        val trimmedStart = current.trimStart()
+                        // Hold partial tag until ']' arrives so raw "[HAP" never flickers in UI
+                        if (!(trimmedStart.startsWith("[") && !trimmedStart.contains(']') && trimmedStart.length <= 16)) {
+                            val (emotion, clean) = extractEmotionAndCleanText(current)
+                            val safeClean = if (isVoiceMode) {
+                                JarvishResponseFormatter.stripMarkdownForSpeech(clean)
+                            } else {
+                                clean
+                            }
+                            if (safeClean.isNotBlank()) {
+                                onPartialChunk(JarvishResponseChunk(emotion, safeClean))
                             }
                         }
                     }
                 }
-                buffer.toString().trim()
+            }
+            buffer.toString().trim()
+        }
+
+        return@withContext try {
+            val rawFullText = try {
+                runWithFallback(primary, fallback, runStream)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (groundedErr: Exception) {
+                Log.w(
+                    TAG,
+                    "Grounded Gemini call failed (${groundedErr.javaClass.simpleName}: ${groundedErr.message}); retrying without googleSearch tool",
+                    groundedErr,
+                )
+                runWithFallback(plainPrimary, plainFallback, runStream)
             }
 
             if (rawFullText.isBlank()) {
@@ -379,7 +451,7 @@ class JarvishGeminiBrain(
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "Gemini chat timed out; switching to zero-key internet fallback", e)
+            Log.w(TAG, "Gemini chat timed out; switching to zero-key real web search fallback", e)
             fallbackReplyWithWebOrPersona(
                 rawQuestion = rawUserQuestion,
                 isVoiceMode = isVoiceMode,
@@ -388,7 +460,7 @@ class JarvishGeminiBrain(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Gemini chat unavailable (${e.javaClass.simpleName}); using zero-key fallback", e)
+            Log.e(TAG, "Gemini chat unavailable (${e.javaClass.simpleName}: ${e.message}); using real web search fallback", e)
             fallbackReplyWithWebOrPersona(
                 rawQuestion = rawUserQuestion,
                 isVoiceMode = isVoiceMode,
@@ -419,10 +491,14 @@ class JarvishGeminiBrain(
             preferHindi = preferHindi,
             isVoiceMode = isVoiceMode,
         )
-        if (!dataRes.isOffline && dataRes.source != "none") {
-            recordTurn(cleaned, dataRes.text)
-            lastCallSucceeded = true
+        if (dataRes.isOffline || dataRes.source == "none" || dataRes.text.isBlank()) {
+            return@withContext GeminiResult.Error(
+                message = dataRes.text,
+                isTransientNetwork = dataRes.isOffline,
+            )
         }
+        recordTurn(cleaned, dataRes.text)
+        lastCallSucceeded = true
         GeminiResult.Success(text = dataRes.text, emotion = dataRes.emotion)
     }
 
@@ -621,6 +697,118 @@ class JarvishGeminiBrain(
                 points = pts,
                 durationMs = durationMs,
                 spokenReply = spoken,
+            )
+        }.getOrNull()
+    }
+
+    /**
+     * Autonomous step planner for Jarvish Auto-Pilot mode.
+     * Observes the current screenshot (optional), live interactive UI map, goal, domain,
+     * recent action history, and stuck counter, then chooses the SINGLE next action
+     * (including simultaneous multi-touch gaming combos and smooth drawing paths).
+     */
+    suspend fun planAutoPilotStep(
+        goal: String,
+        domain: String,
+        currentPackage: String,
+        screenMap: String,
+        jpegBytes: ByteArray?,
+        recentActions: List<String>,
+        stuckCount: Int,
+        speedMultiplier: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): AutoPilotActionPlan? {
+        if (!isFirebaseReady() || !hasActiveInternet() || goal.isBlank()) return null
+        val bitmap = jpegBytes?.let { bytes ->
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        }
+        val historyBlock = if (recentActions.isEmpty()) {
+            "None yet."
+        } else {
+            recentActions.takeLast(6).joinToString(" -> ")
+        }
+        val promptText = buildString {
+            append("Goal: \"$goal\"\n")
+            append("Domain: $domain | Speed: ${speedMultiplier}x | Stuck count: $stuckCount\n")
+            append("Active app package: ${currentPackage.ifBlank { "unknown" }}\n")
+            append("Recent actions: $historyBlock\n")
+            if (screenMap.isNotBlank()) {
+                append("Interactive UI elements (with normalized centers x,y):\n${screenMap.take(2200)}\n")
+            } else {
+                append("No Accessibility text map available (game/canvas app) — rely on screenshot and smart domain controls.\n")
+            }
+            if (stuckCount >= 2) {
+                append("WARNING: Screen barely changed for $stuckCount steps. Self-improvise: try closing popups, tapping an alternate button, scrolling, or using a different gesture!\n")
+            }
+            append("Decide the single best NEXT action JSON right now.")
+        }
+        val prompt = content {
+            if (bitmap != null) image(bitmap)
+            text(promptText)
+        }
+        return try {
+            val raw = withTimeout(7_500L) {
+                runWithFallback(primaryAutoPilotModel, backupAutoPilotModel) { model ->
+                    val sb = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString().trim()
+                }
+            }
+            parseAutoPilotPlan(raw, screenWidthPx, screenHeightPx)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "planAutoPilotStep failed safely", e)
+            null
+        } finally {
+            runCatching { if (bitmap != null && !bitmap.isRecycled) bitmap.recycle() }
+        }
+    }
+
+    private fun parseAutoPilotPlan(
+        raw: String,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): AutoPilotActionPlan? {
+        val start = raw.indexOf('{')
+        val end = raw.lastIndexOf('}')
+        if (start == -1 || end <= start) return null
+        val jsonStr = raw.substring(start, end + 1)
+        return runCatching {
+            val obj = org.json.JSONObject(jsonStr)
+            val action = obj.optString("action", "WAIT").trim().uppercase()
+            val x = normalizeCoord(obj.optDouble("x", 0.5), screenWidthPx)
+            val y = normalizeCoord(obj.optDouble("y", 0.5), screenHeightPx)
+            val x2 = normalizeCoord(obj.optDouble("x2", x.toDouble()), screenWidthPx)
+            val y2 = normalizeCoord(obj.optDouble("y2", y.toDouble()), screenHeightPx)
+            val ptsArr = obj.optJSONArray("points")
+            val pts = buildList {
+                if (ptsArr != null) {
+                    for (i in 0 until minOf(ptsArr.length(), 6)) {
+                        val p = ptsArr.optJSONObject(i) ?: continue
+                        val px = p.optDouble("x", Double.NaN)
+                        val py = p.optDouble("y", Double.NaN)
+                        if (px.isFinite() && py.isFinite()) {
+                            add(normalizeCoord(px, screenWidthPx) to normalizeCoord(py, screenHeightPx))
+                        }
+                    }
+                }
+            }
+            AutoPilotActionPlan(
+                action = action,
+                x = x,
+                y = y,
+                x2 = x2,
+                y2 = y2,
+                points = pts,
+                targetText = obj.optString("targetText", "").trim(),
+                inputText = obj.optString("inputText", "").trim(),
+                durationMs = obj.optLong("durationMs", 120L).coerceIn(35L, 3_000L),
+                reason = obj.optString("reason", "").trim().take(80),
+                isDone = action == "DONE" || obj.optBoolean("done", false),
             )
         }.getOrNull()
     }
@@ -1053,6 +1241,41 @@ Rules:
 - Swipes / drags / game camera moves: use "SWIPE" from (x, y) to (x2, y2).
 - Multi-finger combos (gaming): use "MULTI_TAP" or "MULTI_HOLD" with "points".
 - If the requested item is genuinely not visible on this screen, return "action": "NONE" and explain briefly in "spoken" matching the user's language.
+"""
+
+        private const val AUTOPILOT_SYSTEM_INSTRUCTION = """
+You are JARVISH AUTOPILOT — a hands-free, self-improvising Android agent.
+The user gave ONE goal and is NOT touching the phone. Execute the best SINGLE next action visible on screen toward completing the goal.
+
+Return ONLY one raw JSON object (no markdown fences):
+{
+  "action": "TAP" | "LONG_PRESS" | "SWIPE" | "MULTI_TAP" | "MULTI_HOLD" | "COMBO_SWIPE_TAP" | "DRAW_PATH" | "CLICK_TEXT" | "TYPE_TEXT" | "SCROLL_DOWN" | "SCROLL_UP" | "PINCH_IN" | "PINCH_OUT" | "BACK" | "HOME" | "WAIT" | "DONE",
+  "x": 0.5, "y": 0.5,
+  "x2": 0.5, "y2": 0.5,
+  "points": [{"x": 0.8, "y": 0.75}],
+  "targetText": "",
+  "inputText": "",
+  "durationMs": 140,
+  "reason": "Short Hinglish status (max 6 words)",
+  "done": false
+}
+
+Domain rules (NO single-app or single-game limits — adapt dynamically to whatever app is open):
+- GAME (ANY game: PUBG/BGMI, Free Fire, COD, Rockstar/GTA open-world, Racing, Minecraft, Roblox, Strategy):
+  * Close ads/announcements/popups (X, Skip, Close, Later, Cancel, Confirm, OK) first.
+  * Select mode/character/save/resume if on menu, then START / PLAY / RESUME.
+  * In active match/world, use "COMBO_SWIPE_TAP" to move left joystick (x,y -> x2,y2) WHILE simultaneously tapping action buttons (fire/jump/ads/drive/brake/nitro) in "points"! Use "MULTI_TAP" / "MULTI_HOLD" for 2–5 finger combos.
+- UPLOAD (YouTube, YouTube Studio, Reels, GitHub, Play Store):
+  * Tap Create/+/Upload -> pick media -> Next -> TYPE_TEXT strong SEO heading/title -> TYPE_TEXT description/hashtags -> set Audience ("No, it's not made for kids"), Visibility, tags -> Publish/Upload!
+- SETTINGS (Android & In-App):
+  * Navigate Graphics/FPS/Controls/Sensitivity/Display/Battery/Network/Audio precisely using UI labels.
+- VIDEO_EDIT & 2D/3D/4K ANIMATION (CapCut, VN, KineMaster, Alight Motion, FlipaClip, ibisPaint, Prisma3D):
+  * Create project/canvas (prefer 1080p/4K when requested), pick brush/layer/frame/clip, use "DRAW_PATH" with 3–6 smooth points for hand-drawn strokes, edit/export!
+- CODING (Acode, Termux, Spck, Sketchware, Notes, any IDE):
+  * Open/create file or project, TYPE_TEXT clean code (Java/Python/C++/HTML/Kotlin/etc.), save and Run!
+- Always prefer "CLICK_TEXT" if an exact visible text label exists in the UI map; otherwise use exact normalized (0..1) coordinates.
+- Use "WAIT" when a splash/loading/render screen is actively progressing.
+- Return "DONE" only when the non-game goal is completely finished. For continuous games, keep playing until stopped by user.
 """
     }
 }

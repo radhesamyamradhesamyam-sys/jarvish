@@ -97,6 +97,11 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
     }
 
+    fun setSpeedMultiplier(multiplier: Int) {
+        val clamped = multiplier.coerceIn(1, 5)
+        loopIntervalMs = (DEFAULT_LOOP_INTERVAL_MS / clamped).coerceAtLeast(MIN_LOOP_INTERVAL_MS)
+    }
+
     fun canShowOverlay(): Boolean = UshaSystemPermissions.canDrawOverlays(appContext)
 
     /**
@@ -407,12 +412,19 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
     fun executeSavedMultiTouch(durationMs: Long = DEFAULT_TAP_DURATION_MS): MultiTouchRunResult {
         val service = JarvishAccessibilityService.instance
         if (service == null) {
-            JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+            val enabledInSettings = JarvishAccessibilityService.isEnabledInSettings(appContext)
+            if (!enabledInSettings) {
+                JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+            }
             return MultiTouchRunResult(
                 executed = false,
                 pointCount = 0,
-                message = JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT,
-                missingAccessibility = true,
+                message = if (enabledInSettings) {
+                    JarvishAccessibilityService.ACCESSIBILITY_RECONNECTING_PROMPT
+                } else {
+                    JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT
+                },
+                missingAccessibility = !enabledInSettings,
             )
         }
 
@@ -705,7 +717,7 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         private const val MARKER_SIZE_DP = 48
         private const val DEFAULT_TAP_DURATION_MS = 60L
         const val DEFAULT_LOOP_INTERVAL_MS = 1000L
-        private const val MIN_LOOP_INTERVAL_MS = 250L
+        private const val MIN_LOOP_INTERVAL_MS = 180L
 
         @Volatile
         private var instance: JarvishMultiTouchMapper? = null

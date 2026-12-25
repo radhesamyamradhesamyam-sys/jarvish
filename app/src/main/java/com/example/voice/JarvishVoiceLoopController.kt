@@ -21,6 +21,7 @@ interface VoiceLoopCallbacks {
     fun onSpeakingFinished(utteranceId: String)
     fun onError(errorMessage: String?)
     fun onIdle()
+    fun onVoiceBargeIn() {}
 }
 
 /**
@@ -53,6 +54,8 @@ class JarvishVoiceLoopController(
     private var consecutiveSilentRetries = 0
     private var consecutiveBusyRetries = 0
     private var pendingRecreateRunnable: Runnable? = null
+    private var allowBargeInForCurrentTurn = false
+    private var bargeInInProgress = false
 
     private val restartListeningRunnable = Runnable {
         if (!isDestroyed && !yieldedToAnotherOwner && isLoopActive && !isMuted && !tts.isSpeaking()) {
@@ -69,6 +72,7 @@ class JarvishVoiceLoopController(
                     stopSpeechRecognizerOnly()
                     com.example.floating.JarvishInstantOrbService.liveModeState.value = "SPEAKING"
                     callbacks.onSpeakingStarted(utteranceId)
+                    startBargeInMonitorIfEligible(assumeSpeaking = true)
                 }
 
                 override fun onSpeechLevel(level: Float) {
@@ -82,12 +86,20 @@ class JarvishVoiceLoopController(
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
                     if (isIgnoredInternalUtterance(utteranceId)) return
+                    callManager.stopBargeInMonitor()
+                    if (bargeInInProgress) {
+                        // Already transitioning immediately into SpeechRecognizer from live barge-in
+                        bargeInInProgress = false
+                        callbacks.onSpeakingFinished(utteranceId)
+                        return
+                    }
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
                     if (!yieldedToAnotherOwner && isLoopActive && autoListenLoopEnabled && !isMuted) {
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
+                        allowBargeInForCurrentTurn = false
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
                         callbacks.onIdle()
                     }
@@ -96,12 +108,19 @@ class JarvishVoiceLoopController(
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
                     if (isIgnoredInternalUtterance(utteranceId)) return
+                    callManager.stopBargeInMonitor()
+                    if (bargeInInProgress) {
+                        bargeInInProgress = false
+                        callbacks.onSpeakingFinished(utteranceId)
+                        return
+                    }
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.10f
                     callbacks.onSpeakingFinished(utteranceId)
                     if (!yieldedToAnotherOwner && isLoopActive && autoListenLoopEnabled && !isMuted) {
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                         scheduleRestartListening(delayMs = AUTO_RESTART_DELAY_MS)
                     } else {
+                        allowBargeInForCurrentTurn = false
                         com.example.floating.JarvishInstantOrbService.liveModeState.value = "IDLE"
                         callbacks.onIdle()
                     }
@@ -135,13 +154,19 @@ class JarvishVoiceLoopController(
         val wasMuted = isMuted
         isMuted = muted
         if (muted) {
+            bargeInInProgress = false
             mainHandler.removeCallbacks(restartListeningRunnable)
             cancelPendingRecreate()
+            callManager.stopBargeInMonitor()
             stopSpeechRecognizerOnly()
             // Keep Live session, TTS, and active call audio alive — pause ONLY the microphone.
             if (!tts.isSpeaking()) callbacks.onIdle()
-        } else if (wasMuted && isLoopActive && !yieldedToAnotherOwner && !tts.isSpeaking()) {
-            scheduleRestartListening(delayMs = 180L)
+        } else if (wasMuted && isLoopActive && !yieldedToAnotherOwner) {
+            if (tts.isSpeaking()) {
+                startBargeInMonitorIfEligible()
+            } else {
+                scheduleRestartListening(delayMs = 180L)
+            }
         }
     }
 
@@ -171,6 +196,8 @@ class JarvishVoiceLoopController(
         yieldedToAnotherOwner = false
         isLoopActive = true
         isSingleDictationMode = false
+        allowBargeInForCurrentTurn = true
+        bargeInInProgress = false
         consecutiveSilentRetries = 0
         consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
@@ -198,6 +225,8 @@ class JarvishVoiceLoopController(
         isMuted = false
         isLoopActive = false
         isSingleDictationMode = true
+        allowBargeInForCurrentTurn = true
+        bargeInInProgress = false
         consecutiveSilentRetries = 0
         consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
@@ -213,10 +242,12 @@ class JarvishVoiceLoopController(
     fun bargeInAndListen() {
         if (isDestroyed) return
         yieldedToAnotherOwner = false
+        allowBargeInForCurrentTurn = true
+        bargeInInProgress = false
         consecutiveSilentRetries = 0
         consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
-        callManager.stopBargeInMonitor()
+        callManager.stopBargeInMonitor(waitForReleaseMs = 160L)
         tts.interruptImmediately()
         tts.setVoiceCallMode(true)
         callManager.enterCallMode(
@@ -284,6 +315,8 @@ class JarvishVoiceLoopController(
     fun stopLoop() {
         isLoopActive = false
         isSingleDictationMode = false
+        allowBargeInForCurrentTurn = false
+        bargeInInProgress = false
         yieldedToAnotherOwner = false
         consecutiveSilentRetries = 0
         consecutiveBusyRetries = 0
@@ -324,6 +357,42 @@ class JarvishVoiceLoopController(
         mainHandler.postDelayed(restartListeningRunnable, delayMs)
     }
 
+    private fun startBargeInMonitorIfEligible(assumeSpeaking: Boolean = false) {
+        if (isDestroyed || yieldedToAnotherOwner || isMuted) return
+        if (!autoListenLoopEnabled) return
+        if (!isLoopActive && !allowBargeInForCurrentTurn) return
+        if (!assumeSpeaking && !tts.isSpeaking()) return
+
+        callManager.startBargeInMonitor(
+            onAmplitudeChanged = { boosted ->
+                if (!isDestroyed && !isMuted && tts.isSpeaking()) {
+                    val current = com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue
+                    if (boosted > current) {
+                        com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = boosted
+                        com.example.services.JarvishServiceBridge.setVoiceAmplitude(boosted)
+                        callbacks.onRmsLevelChanged(boosted)
+                    }
+                }
+            },
+            onSpeechInterrupt = {
+                if (isDestroyed || yieldedToAnotherOwner || isMuted || !tts.isSpeaking()) return@startBargeInMonitor
+                Log.i(TAG, "User voice interrupted Jarvish mid-speech — switching straight to mic!")
+                bargeInInProgress = true
+                isLoopActive = true
+                isSingleDictationMode = false
+                allowBargeInForCurrentTurn = true
+                consecutiveSilentRetries = 0
+                consecutiveBusyRetries = 0
+                mainHandler.removeCallbacks(restartListeningRunnable)
+                com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
+                com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.56f
+                callbacks.onVoiceBargeIn()
+                tts.interruptImmediately()
+                scheduleRestartListening(delayMs = BARGE_IN_HANDOFF_MS)
+            },
+        )
+    }
+
     private fun startSpeechRecognizerInternal() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { startSpeechRecognizerInternal() }
@@ -334,7 +403,9 @@ class JarvishVoiceLoopController(
             callbacks.onError("Speech recognition is not available on this device.")
             return
         }
-        callManager.stopBargeInMonitor()
+        // Strictly ensure AudioRecord barge-in monitor has released the mic HAL first
+        callManager.stopBargeInMonitor(waitForReleaseMs = 160L)
+        bargeInInProgress = false
         cancelPendingRecreate()
 
         val hadActiveRecognizer = speechRecognizer != null
@@ -375,6 +446,7 @@ class JarvishVoiceLoopController(
                 override fun onReadyForSpeech(params: Bundle?) {
                     consecutiveSilentRetries = 0
                     consecutiveBusyRetries = 0
+                    bargeInInProgress = false
                     com.example.floating.JarvishInstantOrbService.liveModeState.value = "LISTENING"
                     callbacks.onListeningStarted()
                 }
@@ -543,6 +615,7 @@ class JarvishVoiceLoopController(
     companion object {
         private const val TAG = "JarvishVoiceLoop"
         const val AUTO_RESTART_DELAY_MS = 300L
+        private const val BARGE_IN_HANDOFF_MS = 90L
         private const val RECREATE_COOLDOWN_MS = 120L
     }
 }

@@ -311,11 +311,34 @@ class JarvishLocalApiServer(
                     .put("botId", st.botId)
                     .put("name", st.botName)
                     .put("autoSyncEnabled", st.autoSyncEnabled)
+                    .put("isOnline", st.isOnline)
+                    .put("isServerLoopRunning", st.isServerLoopRunning)
                     .put("isSyncing", st.isSyncing)
+                    .put("requestsServed", st.requestsServed)
+                    .put("cacheServedCount", st.cacheServedCount)
+                    .put("webServedCount", st.webServedCount)
+                    .put("avgLatencyUs", st.avgLatencyUs)
+                    .put("lastServedQuery", st.lastServedQuery)
                     .put("totalSavedItems", st.totalSavedItems)
                     .put("lastSyncMs", st.lastSyncMs)
                     .put("lastResult", st.lastResultMessage)
                     .put("recentEntries", entries)
+                Triple(200, "OK", json.toString())
+            }
+            method == "POST" && path == "/v1/bot/query" -> {
+                val mgr = botIdManager ?: return Triple(404, "Not Found", errJson("Bot-Server unavailable"))
+                val query = runCatching { JSONObject(body).optString("query") }.getOrDefault("").trim()
+                if (query.isEmpty()) {
+                    return Triple(400, "Bad Request", errJson("Missing 'query' field"))
+                }
+                val served = mgr.serveQuery(query, preferHindi = true, isVoiceMode = false)
+                val json = JSONObject()
+                    .put("ok", true)
+                    .put("botId", mgr.botId)
+                    .put("answer", served.text)
+                    .put("source", served.source)
+                    .put("servedFromCache", served.servedFromCache)
+                    .put("latencyUs", served.latencyUs)
                 Triple(200, "OK", json.toString())
             }
             method == "POST" && path == "/v1/ask" -> {

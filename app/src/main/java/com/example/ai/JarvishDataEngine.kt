@@ -48,6 +48,9 @@ class JarvishDataEngine(
 
     private val webLookupHelper = UshaWebLookupClient()
 
+    @Volatile
+    var onWebResult: ((query: String, text: String, source: String, emotion: String) -> Unit)? = null
+
     fun hasActiveInternet(): Boolean = runCatching {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
@@ -84,37 +87,78 @@ class JarvishDataEngine(
             )
         }
 
+        val emit: (DataEngineResponse) -> DataEngineResponse = { res ->
+            if (!res.isOffline && res.source != "none" && res.source != "local" && res.text.isNotBlank()) {
+                runCatching { onWebResult?.invoke(trimmed, res.text, res.source, res.emotion) }
+            }
+            res
+        }
+
         val lower = trimmed.lowercase(Locale.ROOT)
+        val normalizedQuery = normalizeSearchQuery(trimmed)
 
         // 1. Live Weather (Open-Meteo, zero API key)
         if (isWeatherQuery(lower)) {
             val city = extractCityFromWeatherQuery(trimmed)
-            fetchWeather(city, isVoiceMode)?.let { return@withContext it }
+            fetchWeather(city, isVoiceMode)?.let { return@withContext emit(it) }
         }
 
-        // 2. Live News (Google News RSS, zero API key)
+        // 2. Live News (Google News RSS + Hacker News tech pulse, zero API key)
         if (isNewsQuery(lower)) {
+            if (listOf("tech", "ai", "coding", "programming", "startup", "software", "dev").any { it in lower }) {
+                fetchHackerNewsTop(if (isVoiceMode) 3 else 5, isVoiceMode)?.let { return@withContext emit(it) }
+            }
             fetchNewsHeadlines(preferHindi = preferHindi, isVoiceMode = isVoiceMode)?.let {
-                return@withContext it
+                return@withContext emit(it)
             }
         }
 
-        // 3. Wikipedia REST API (HI -> EN -> Search API fallback) + 4. DuckDuckGo Instant Answer
-        val topic = webLookupHelper.extractCleanTopic(trimmed)
-        fetchWikipediaOrSearch(topic, preferHindi = preferHindi, isVoiceMode = isVoiceMode)?.let {
-            return@withContext it
+        // 2b. Live Classic Books & Stories (Gutendex / Project Gutenberg + Open Library, zero API key)
+        if (isBookOrStoryQuery(lower)) {
+            val bookTopic = normalizedQuery.replace(Regex("(?i)(book|books|kitab|story|stories|kahani|kahaniyan|khani|summary|author|novel)"), "").trim()
+                .ifBlank { "fables" }
+            fetchGutendexBooks(bookTopic, isVoiceMode)?.let { return@withContext emit(it) }
+            fetchOpenLibraryBooks(bookTopic, isVoiceMode)?.let { return@withContext emit(it) }
         }
 
-        fetchDuckDuckGo(topic, isVoiceMode = isVoiceMode)?.let { return@withContext it }
+        // 2c. Live Programming & Open-Source Code (StackOverflow + GitHub, zero API key)
+        if (isCodingQuery(lower)) {
+            fetchStackOverflow(normalizedQuery, isVoiceMode)?.let { return@withContext emit(it) }
+            fetchGitHubRepos(normalizedQuery, isVoiceMode)?.let { return@withContext emit(it) }
+        }
+
+        // 3. Real DuckDuckGo Web Search (works for how-to, coding, stories, tutorials & phonetic Hinglish!)
+        val webSearchCandidates = linkedSetOf(normalizedQuery, trimmed).filter { it.length >= 2 }
+        for (q in webSearchCandidates) {
+            fetchDuckDuckGoWebSearch(q, isVoiceMode = isVoiceMode)?.let { return@withContext emit(it) }
+        }
+
+        // 4. Wikipedia REST API (HI -> EN -> Search API fallback) using cleaned/normalized topic
+        val topic = webLookupHelper.extractCleanTopic(normalizedQuery.ifBlank { trimmed })
+        fetchWikipediaOrSearch(topic, preferHindi = preferHindi, isVoiceMode = isVoiceMode)?.let {
+            return@withContext emit(it)
+        }
+        val rawTopic = webLookupHelper.extractCleanTopic(trimmed)
+        if (!rawTopic.equals(topic, ignoreCase = true)) {
+            fetchWikipediaOrSearch(rawTopic, preferHindi = preferHindi, isVoiceMode = isVoiceMode)?.let {
+                return@withContext emit(it)
+            }
+        }
+
+        // 5. DuckDuckGo Instant Answer API
+        fetchDuckDuckGo(topic, isVoiceMode = isVoiceMode)?.let { return@withContext emit(it) }
+
+        // 6. Google News RSS targeted topic search (live web headlines on any query)
+        fetchGoogleNewsSearch(normalizedQuery, isVoiceMode = isVoiceMode)?.let { return@withContext emit(it) }
 
         DataEngineResponse(
             text = if (preferHindi) {
-                "जी सर, आपकी बात समझ रहा हूँ। इस पर थोड़ा और बताइए, ताकि मैं बिल्कुल सटीक जानकारी या मदद दे सकूँ।"
+                "Sir, '$normalizedQuery' par abhi web se direct jawab nahi mil paya. Ek baar thoda chhota keyword (jaise '2d cartoon app' ya 'kotlin code') likh kar check kijiye."
             } else {
-                "I hear you, Sir. Give me a little more context so I can give you the exact answer you need."
+                "Couldn't find a direct web result for '$normalizedQuery', Sir. Try a shorter keyword and I'll search again."
             },
             source = "none",
-            emotion = "CARING",
+            emotion = "SERIOUS",
         )
     }
 
@@ -342,16 +386,330 @@ class JarvishDataEngine(
         return null
     }
 
+    // ───────────── Real Zero-Key Web Search (DuckDuckGo HTML / Lite) ─────────────
+
+    private fun fetchDuckDuckGoWebSearch(
+        query: String,
+        isVoiceMode: Boolean,
+    ): DataEngineResponse? {
+        if (query.length < 2) return null
+        val encoded = encodeParam(query)
+        val urls = listOf(
+            "https://html.duckduckgo.com/html/?q=$encoded",
+            "https://lite.duckduckgo.com/lite/?q=$encoded",
+        )
+        for (url in urls) {
+            val html = executeBoundedGet(
+                url = url,
+                accept = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                userAgent = BROWSER_LIKE_UA,
+            ) ?: continue
+            val results = parseDuckDuckGoSearchResults(html, limit = if (isVoiceMode) 2 else 3)
+            if (results.isEmpty()) continue
+
+            val reply = if (isVoiceMode) {
+                val spoken = results.take(2).joinToString(". ") { item ->
+                    val desc = item.snippet.takeIf { it.length >= 16 } ?: item.title
+                    JarvishResponseFormatter.formatForVoice(desc, 26)
+                }
+                "Sir, web search ke mutabik: $spoken"
+            } else {
+                buildString {
+                    append("Sir, '$query' ke liye live web search results:\n")
+                    results.forEachIndexed { idx, item ->
+                        append("${idx + 1}. ${item.title}")
+                        if (item.snippet.isNotBlank()) {
+                            append("\n   ${item.snippet}")
+                        }
+                        append('\n')
+                    }
+                }.trim()
+            }
+            return DataEngineResponse(text = reply, source = "Web Search", emotion = "NEUTRAL")
+        }
+        return null
+    }
+
+    private data class WebSearchItem(val title: String, val snippet: String)
+
+    private fun parseDuckDuckGoSearchResults(html: String, limit: Int): List<WebSearchItem> {
+        val titles = ArrayList<String>(limit + 2)
+        val snippets = ArrayList<String>(limit + 2)
+
+        // html.duckduckgo.com pattern
+        DDG_HTML_TITLE_REGEX.findAll(html).forEach { m ->
+            if (titles.size < limit + 2) {
+                val t = cleanHtmlText(m.groupValues[1])
+                if (t.length >= 4 && !t.startsWith("http", ignoreCase = true)) {
+                    titles.add(t)
+                }
+            }
+        }
+        DDG_HTML_SNIPPET_REGEX.findAll(html).forEach { m ->
+            if (snippets.size < limit + 2) {
+                val s = cleanHtmlText(m.groupValues[1])
+                if (s.length >= 12) snippets.add(s)
+            }
+        }
+
+        // lite.duckduckgo.com fallback pattern
+        if (titles.isEmpty()) {
+            DDG_LITE_TITLE_REGEX.findAll(html).forEach { m ->
+                if (titles.size < limit + 2) {
+                    val t = cleanHtmlText(m.groupValues[1])
+                    if (t.length >= 4 && !t.startsWith("http", ignoreCase = true)) {
+                        titles.add(t)
+                    }
+                }
+            }
+        }
+        if (snippets.isEmpty()) {
+            DDG_LITE_SNIPPET_REGEX.findAll(html).forEach { m ->
+                if (snippets.size < limit + 2) {
+                    val s = cleanHtmlText(m.groupValues[1])
+                    if (s.length >= 12) snippets.add(s)
+                }
+            }
+        }
+
+        val count = minOf(limit, maxOf(titles.size, snippets.size))
+        if (count == 0) return emptyList()
+        return buildList {
+            for (i in 0 until count) {
+                val title = titles.getOrNull(i).orEmpty()
+                val snippet = snippets.getOrNull(i).orEmpty()
+                if (title.isNotBlank() || snippet.isNotBlank()) {
+                    add(
+                        WebSearchItem(
+                            title = title.ifBlank { snippet.take(70) }.take(140),
+                            snippet = snippet.take(260),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun fetchGoogleNewsSearch(query: String, isVoiceMode: Boolean): DataEngineResponse? {
+        if (query.length < 2) return null
+        val encoded = encodeParam(query)
+        val url = "https://news.google.com/rss/search?q=$encoded&hl=en-IN&gl=IN&ceid=IN:en"
+        val xml = executeBoundedGet(url, accept = "application/rss+xml,application/xml,text/xml;q=0.9")
+            ?: return null
+        val titles = parseRssTitlesSafe(xml, if (isVoiceMode) 2 else 3)
+        if (titles.isEmpty()) return null
+        val reply = if (isVoiceMode) {
+            "Sir, '$query' par taaza updates: ${titles.joinToString(". ")}."
+        } else {
+            buildString {
+                append("Sir, '$query' par live web updates:\n")
+                titles.forEachIndexed { idx, t -> append("${idx + 1}. $t\n") }
+            }.trim()
+        }
+        return DataEngineResponse(text = reply, source = "Google News Search", emotion = "NEUTRAL")
+    }
+
+    // ───────────── Open Live Knowledge APIs (Zero API Key) ─────────────
+
+    suspend fun fetchStackOverflow(query: String, isVoiceMode: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            val q = encodeParam(query.take(120))
+            val url = "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=votes&q=$q&site=stackoverflow&pagesize=4&filter=default"
+            val body = executeBoundedGet(url) ?: return@withContext null
+            runCatching {
+                val items = JSONObject(body).optJSONArray("items") ?: return@runCatching null
+                if (items.length() == 0) return@runCatching null
+                val lines = buildList {
+                    for (i in 0 until minOf(items.length(), if (isVoiceMode) 2 else 4)) {
+                        val obj = items.optJSONObject(i) ?: continue
+                        val title = cleanHtmlText(obj.optString("title", ""))
+                        val score = obj.optInt("score", 0)
+                        val answered = if (obj.optBoolean("is_answered", false)) "Answered" else "Open"
+                        val tagsArr = obj.optJSONArray("tags")
+                        val tags = buildList {
+                            if (tagsArr != null) {
+                                for (t in 0 until minOf(tagsArr.length(), 3)) {
+                                    add(tagsArr.optString(t))
+                                }
+                            }
+                        }.joinToString(", ")
+                        if (title.isNotBlank()) {
+                            add("$title (Score $score · $answered${if (tags.isNotBlank()) " · $tags" else ""})")
+                        }
+                    }
+                }
+                if (lines.isEmpty()) return@runCatching null
+                val reply = if (isVoiceMode) {
+                    "StackOverflow par '$query' ke top solutions: ${lines.joinToString(". ")}."
+                } else {
+                    buildString {
+                        append("Live StackOverflow Code Solutions ('$query'):\n")
+                        lines.forEachIndexed { idx, l -> append("${idx + 1}. $l\n") }
+                    }.trim()
+                }
+                DataEngineResponse(text = reply, source = "StackOverflow API", emotion = "HAPPY")
+            }.getOrNull()
+        }
+
+    suspend fun fetchGitHubRepos(query: String, isVoiceMode: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            val q = encodeParam(query.take(100))
+            val url = "https://api.github.com/search/repositories?q=$q&sort=stars&order=desc&per_page=4"
+            val body = executeBoundedGet(url, accept = "application/vnd.github+json") ?: return@withContext null
+            runCatching {
+                val items = JSONObject(body).optJSONArray("items") ?: return@runCatching null
+                if (items.length() == 0) return@runCatching null
+                val lines = buildList {
+                    for (i in 0 until minOf(items.length(), if (isVoiceMode) 2 else 4)) {
+                        val obj = items.optJSONObject(i) ?: continue
+                        val name = obj.optString("full_name", "")
+                        val desc = obj.optString("description", "").take(110)
+                        val lang = obj.optString("language", "")
+                        val stars = obj.optInt("stargazers_count", 0)
+                        if (name.isNotBlank()) {
+                            add("$name ($lang · ★$stars)${if (desc.isNotBlank()) " — $desc" else ""}")
+                        }
+                    }
+                }
+                if (lines.isEmpty()) return@runCatching null
+                val reply = if (isVoiceMode) {
+                    "GitHub ke top projects: ${lines.joinToString(". ")}."
+                } else {
+                    buildString {
+                        append("Live GitHub Open-Source Projects ('$query'):\n")
+                        lines.forEachIndexed { idx, l -> append("${idx + 1}. $l\n") }
+                    }.trim()
+                }
+                DataEngineResponse(text = reply, source = "GitHub API", emotion = "EXCITED")
+            }.getOrNull()
+        }
+
+    suspend fun fetchGutendexBooks(query: String, isVoiceMode: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            val q = encodeParam(query.take(80))
+            val url = "https://gutendex.com/books/?search=$q"
+            val body = executeBoundedGet(url) ?: return@withContext null
+            runCatching {
+                val results = JSONObject(body).optJSONArray("results") ?: return@runCatching null
+                if (results.length() == 0) return@runCatching null
+                val lines = buildList {
+                    for (i in 0 until minOf(results.length(), if (isVoiceMode) 2 else 4)) {
+                        val obj = results.optJSONObject(i) ?: continue
+                        val title = obj.optString("title", "").trim()
+                        val authorsArr = obj.optJSONArray("authors")
+                        val author = authorsArr?.optJSONObject(0)?.optString("name", "").orEmpty()
+                        val subjectsArr = obj.optJSONArray("subjects")
+                        val subject = subjectsArr?.optString(0, "").orEmpty().take(70)
+                        val downloads = obj.optInt("download_count", 0)
+                        if (title.isNotBlank()) {
+                            add("$title${if (author.isNotBlank()) " by $author" else ""} ($downloads reads${if (subject.isNotBlank()) " · $subject" else ""})")
+                        }
+                    }
+                }
+                if (lines.isEmpty()) return@runCatching null
+                val reply = if (isVoiceMode) {
+                    "Classic books mil gayi: ${lines.joinToString(". ")}."
+                } else {
+                    buildString {
+                        append("Live Classic Books & Stories (Project Gutenberg — '$query'):\n")
+                        lines.forEachIndexed { idx, l -> append("${idx + 1}. $l\n") }
+                    }.trim()
+                }
+                DataEngineResponse(text = reply, source = "Gutendex Books", emotion = "HAPPY")
+            }.getOrNull()
+        }
+
+    suspend fun fetchOpenLibraryBooks(query: String, isVoiceMode: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            val q = encodeParam(query.take(80))
+            val url = "https://openlibrary.org/search.json?q=$q&limit=4"
+            val body = executeBoundedGet(url) ?: return@withContext null
+            runCatching {
+                val docs = JSONObject(body).optJSONArray("docs") ?: return@runCatching null
+                if (docs.length() == 0) return@runCatching null
+                val lines = buildList {
+                    for (i in 0 until minOf(docs.length(), if (isVoiceMode) 2 else 4)) {
+                        val obj = docs.optJSONObject(i) ?: continue
+                        val title = obj.optString("title", "").trim()
+                        val authors = obj.optJSONArray("author_name")
+                        val author = authors?.optString(0, "").orEmpty()
+                        val year = obj.optInt("first_publish_year", 0)
+                        if (title.isNotBlank()) {
+                            add("$title${if (author.isNotBlank()) " — $author" else ""}${if (year > 0) " ($year)" else ""}")
+                        }
+                    }
+                }
+                if (lines.isEmpty()) return@runCatching null
+                val reply = if (isVoiceMode) {
+                    "Open Library books: ${lines.joinToString(". ")}."
+                } else {
+                    buildString {
+                        append("Live Open Library Books ('$query'):\n")
+                        lines.forEachIndexed { idx, l -> append("${idx + 1}. $l\n") }
+                    }.trim()
+                }
+                DataEngineResponse(text = reply, source = "Open Library API", emotion = "HAPPY")
+            }.getOrNull()
+        }
+
+    suspend fun fetchHackerNewsTop(limit: Int = 5, isVoiceMode: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            val idsBody = executeBoundedGet("https://hacker-news.firebaseio.com/v0/topstories.json") ?: return@withContext null
+            runCatching {
+                val arr = org.json.JSONArray(idsBody)
+                val count = minOf(arr.length(), limit.coerceIn(1, 6))
+                val titles = buildList {
+                    for (i in 0 until count) {
+                        val id = arr.optLong(i, -1L)
+                        if (id <= 0L) continue
+                        val itemBody = executeBoundedGet("https://hacker-news.firebaseio.com/v0/item/$id.json") ?: continue
+                        val item = JSONObject(itemBody)
+                        val title = item.optString("title", "").trim()
+                        val score = item.optInt("score", 0)
+                        if (title.isNotBlank()) add("$title (▲$score)")
+                    }
+                }
+                if (titles.isEmpty()) return@runCatching null
+                val reply = if (isVoiceMode) {
+                    "Global tech top stories: ${titles.joinToString(". ")}."
+                } else {
+                    buildString {
+                        append("Live Global Tech & AI Pulse (Hacker News):\n")
+                        titles.forEachIndexed { idx, t -> append("${idx + 1}. $t\n") }
+                    }.trim()
+                }
+                DataEngineResponse(text = reply, source = "Hacker News API", emotion = "EXCITED")
+            }.getOrNull()
+        }
+
+    suspend fun fetchWikipediaSummaryLive(topic: String, preferHindi: Boolean = false): DataEngineResponse? =
+        withContext(Dispatchers.IO) {
+            fetchWikipediaOrSearch(topic, preferHindi = preferHindi, isVoiceMode = false)
+        }
+
+    private fun isBookOrStoryQuery(lower: String): Boolean = listOf(
+        "book", "books", "kitab", "novel", "author", "classic story",
+        "fable", "panchatantra", "gutenberg", "literature", "storybook",
+    ).any { lower.contains(it) }
+
+    private fun isCodingQuery(lower: String): Boolean = listOf(
+        "java ", "python", "c++", "cpp", "kotlin", "html", "css", "javascript", "typescript",
+        "flutter", "dart", "sql", "rust", "github", "repo", "open source", "bug", "error",
+        "exception", "syntax", "algorithm", "dsa", "stackoverflow", "compile", "api code",
+    ).any { lower.contains(it) }
+
     // ───────────── Helpers ─────────────
 
     private fun executeBoundedGet(
         url: String,
         accept: String = "application/json",
+        userAgent: String = USER_AGENT,
     ): String? = runCatching {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", USER_AGENT)
+            .header("User-Agent", userAgent)
             .header("Accept", accept)
+            .header("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
             .build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
@@ -364,6 +722,22 @@ class JarvishDataEngine(
             String(bytes, StandardCharsets.UTF_8)
         }
     }.getOrNull()
+
+    private fun cleanHtmlText(raw: String): String =
+        raw.replace(HTML_TAG_REGEX, " ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+            .replace("&hellip;", "...")
+            .replace("&ndash;", "-")
+            .replace("&mdash;", "-")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
 
     private fun formatSummary(title: String, rawExtract: String, isVoiceMode: Boolean): String {
         val cleaned = rawExtract
@@ -421,6 +795,8 @@ class JarvishDataEngine(
 
     companion object {
         private const val USER_AGENT = "JarvishAssistant/1.0 (Android; zero-key-data-engine)"
+        private const val BROWSER_LIKE_UA =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
         private const val DEFAULT_CITY = "New Delhi"
         private const val MAX_RESPONSE_BYTES = 1_500_000L
         private const val MAX_VOICE_WORDS = 36
@@ -428,6 +804,111 @@ class JarvishDataEngine(
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val CITATION_REGEX = Regex("\\[[^\\]]{1,24}\\]")
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val DDG_HTML_TITLE_REGEX = Regex(
+            """class="result__a"[^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val DDG_HTML_SNIPPET_REGEX = Regex(
+            """class="result__snippet"[^>]*>(.*?)</(?:a|div)>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val DDG_LITE_TITLE_REGEX = Regex(
+            """class='result-link'[^>]*>(.*?)</a>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val DDG_LITE_SNIPPET_REGEX = Regex(
+            """class='result-snippet'[^>]*>(.*?)</td>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+
+        private val HINGLISH_SPELLING_MAP = mapOf(
+            "kartune" to "cartoon",
+            "kartun" to "cartoon",
+            "cartun" to "cartoon",
+            "cortoon" to "cartoon",
+            "bnana" to "how to make",
+            "banana" to "how to make",
+            "banaye" to "how to make",
+            "bnaye" to "how to make",
+            "banao" to "make",
+            "bna" to "make",
+            "animesh" to "animation",
+            "animeshan" to "animation",
+            "animetion" to "animation",
+            "vidio" to "video",
+            "vedio" to "video",
+            "edting" to "editing",
+            "editig" to "editing",
+            "foto" to "photo",
+            "fotor" to "photo",
+            "kahani" to "story",
+            "kahaniya" to "stories",
+            "kahanian" to "stories",
+            "codsh" to "code",
+            "kod" to "code",
+            "cod" to "code",
+            "koding" to "coding",
+            "kese" to "how to",
+            "kaise" to "how to",
+            "kase" to "how to",
+            "sikho" to "learn",
+            "sikhna" to "learn",
+            "jankari" to "information",
+            "jankaari" to "information",
+            "deta" to "data",
+            "mobail" to "mobile",
+            "fon" to "phone",
+            "foun" to "phone",
+            "yutube" to "youtube",
+            "utube" to "youtube",
+            "gem" to "game",
+            "gemes" to "games",
+            "ap" to "app",
+            "eps" to "apps",
+            "paise" to "money",
+            "kamana" to "earn",
+            "kamaye" to "earn",
+            "batao" to "",
+            "bataiye" to "",
+            "hai" to "",
+            "he" to "",
+            "hain" to "",
+            "mujhe" to "",
+            "hame" to "",
+            "chahiye" to "",
+            "karna" to "",
+            "krna" to "",
+            "kya" to "",
+            "pls" to "",
+            "please" to "",
+        )
+
+        /**
+         * Normalizes phonetic Hinglish spelling typos (e.g. "kartune bnana hai 2d" -> "how to make 2d cartoon")
+         * so zero-key web search and Wikipedia return real, high-relevance results.
+         */
+        fun normalizeSearchQuery(raw: String): String {
+            val cleaned = raw.trim().lowercase(Locale.ROOT)
+                .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+            if (cleaned.isEmpty()) return ""
+            var sawHowTo = false
+            val mapped = mutableListOf<String>()
+            for (token in cleaned.split(" ")) {
+                val repl = HINGLISH_SPELLING_MAP[token] ?: token
+                if (repl.isBlank()) continue
+                if (repl == "how to" || repl == "how to make") {
+                    if (!sawHowTo) {
+                        mapped.add(0, repl)
+                        sawHowTo = true
+                    }
+                } else {
+                    mapped.add(repl)
+                }
+            }
+            return mapped.joinToString(" ").replace(MULTI_SPACE_REGEX, " ").trim().ifBlank { cleaned }
+        }
 
         private val WEATHER_KEYWORDS = listOf(
             "weather", "mausam", "mosam", "temperature", "temp ", "forecast",

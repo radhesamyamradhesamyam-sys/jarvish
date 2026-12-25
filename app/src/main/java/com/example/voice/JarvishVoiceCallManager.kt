@@ -20,7 +20,10 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 /**
@@ -51,6 +54,10 @@ class JarvishVoiceCallManager(context: Context) {
     private val isBargeInActive = AtomicBoolean(false)
     private val isBeepMuted = AtomicBoolean(false)
     private val isReleased = AtomicBoolean(false)
+    private val bargeInGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var bargeInReleaseLatch: CountDownLatch? = null
 
     private var savedAudioMode: Int = AudioManager.MODE_NORMAL
     private var savedSpeakerphoneOn: Boolean = false
@@ -194,24 +201,190 @@ class JarvishVoiceCallManager(context: Context) {
     }
 
     /**
-     * Monitors the mic on the dedicated background HandlerThread while Jarvish is speaking.
-     * Uses hardware AEC + NS so Jarvish's own voice never triggers self-interruption.
+     * Full-duplex barge-in monitor that runs on its own dedicated thread strictly while Jarvish
+     * is speaking (SpeechRecognizer is stopped during TTS, so zero microphone conflict!).
+     *
+     * Uses VOICE_COMMUNICATION + hardware AcousticEchoCanceler + NoiseSuppressor + AutomaticGainControl
+     * plus adaptive speaker-leak echo-floor calibration and voice-band zero-crossing checks so
+     * Jarvish's own voice never triggers false self-interruption while real user speech cuts in cleanly.
      */
     @SuppressLint("MissingPermission")
     fun startBargeInMonitor(
         onAmplitudeChanged: (Float) -> Unit,
         onSpeechInterrupt: () -> Unit,
     ) {
-        // Intentionally disabled: SpeechRecognizer owns exclusive microphone access
-        // so Android never shows the "cannot record now" conflict popup.
-        isBargeInActive.set(false)
-        return
+        if (isReleased.get() || !hasRecordPermission()) return
+        if (isBargeInActive.get()) return // Idempotent across multi-sentence TTS segments
+
+        val myGen = bargeInGeneration.incrementAndGet()
+        val previousLatch = bargeInReleaseLatch
+        val releaseLatch = CountDownLatch(1)
+        bargeInReleaseLatch = releaseLatch
+        isBargeInActive.set(true)
+
+        val thread = Thread({
+            // Wait briefly if a prior AudioRecord session is still releasing the mic HAL
+            runCatching { previousLatch?.await(220L, TimeUnit.MILLISECONDS) }
+            if (isReleased.get() || !isBargeInActive.get() || bargeInGeneration.get() != myGen) {
+                releaseLatch.countDown()
+                return@Thread
+            }
+
+            var recorder: AudioRecord? = null
+            var aecActive = false
+            var triggeredInterrupt = false
+            try {
+                val minBuf = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                val bufferBytes = if (minBuf > 0) maxOf(minBuf, DEFAULT_BUFFER_BYTES) else DEFAULT_BUFFER_BYTES
+                val shortBuffer = ShortArray((bufferBytes / 2).coerceAtLeast(512))
+
+                // Prefer VOICE_COMMUNICATION for hardware echo cancellation; fallback to MIC if ROM rejects it
+                val sources = intArrayOf(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    MediaRecorder.AudioSource.MIC,
+                )
+                for (source in sources) {
+                    val candidate = runCatching {
+                        AudioRecord(
+                            source,
+                            SAMPLE_RATE_HZ,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufferBytes * 2,
+                        )
+                    }.getOrNull()
+                    if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        recorder = candidate
+                        break
+                    } else {
+                        runCatching { candidate?.release() }
+                    }
+                }
+
+                val rec = recorder ?: run {
+                    Log.w(TAG, "Unable to initialize AudioRecord for live barge-in")
+                    return@Thread
+                }
+                activeRecorder = rec
+                attachHardwareEffects(rec.audioSessionId)
+                aecActive = runCatching { echoCanceler?.enabled == true }.getOrDefault(false)
+
+                runCatching { rec.startRecording() }.onFailure { err ->
+                    Log.w(TAG, "AudioRecord startRecording failed for barge-in", err)
+                    return@Thread
+                }
+                if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    Log.w(TAG, "AudioRecord did not enter RECORDSTATE_RECORDING")
+                    return@Thread
+                }
+
+                val startedAtMs = System.currentTimeMillis()
+                var baselineEchoRms = if (aecActive) 320.0 else 650.0
+                var calibrationSamples = 0
+                var hotFrameCount = 0
+                var lastLevelDispatchMs = 0L
+
+                while (isBargeInActive.get() && !isReleased.get() && bargeInGeneration.get() == myGen) {
+                    val read = rec.read(shortBuffer, 0, shortBuffer.size)
+                    if (read <= 0) {
+                        if (read < 0) break
+                        continue
+                    }
+
+                    var sumSq = 0.0
+                    var zeroCrossings = 0
+                    var prevSample = shortBuffer[0].toInt()
+                    for (i in 0 until read) {
+                        val s = shortBuffer[i].toInt()
+                        sumSq += s.toDouble() * s.toDouble()
+                        if ((s >= 0 && prevSample < 0) || (s < 0 && prevSample >= 0)) {
+                            zeroCrossings++
+                        }
+                        prevSample = s
+                    }
+                    val rms = sqrt(sumSq / read.toDouble())
+                    val zcr = zeroCrossings.toDouble() / read.toDouble()
+                    val elapsedMs = System.currentTimeMillis() - startedAtMs
+
+                    // Calibrate the live speaker-leak echo floor during initial onset grace window
+                    if (elapsedMs < ONSET_GRACE_MS) {
+                        calibrationSamples++
+                        val blend = (1.0 / calibrationSamples.toDouble()).coerceAtLeast(0.18)
+                        baselineEchoRms = baselineEchoRms * (1.0 - blend) + rms * blend
+                        continue
+                    }
+
+                    // Dynamic threshold adapts to phone speaker volume + whether hardware AEC is active
+                    val minThreshold = if (aecActive) AEC_BARGE_IN_MIN_RMS else NO_AEC_BARGE_IN_MIN_RMS
+                    val multiplier = if (aecActive) AEC_ECHO_MULTIPLIER else NO_AEC_ECHO_MULTIPLIER
+                    val dynamicThreshold = maxOf(minThreshold, baselineEchoRms * multiplier)
+                    val isVoiceLikeBand = zcr in VOICE_ZCR_MIN..VOICE_ZCR_MAX
+
+                    if (rms >= dynamicThreshold && isVoiceLikeBand) {
+                        hotFrameCount++
+                        val now = System.currentTimeMillis()
+                        if (now - lastLevelDispatchMs >= 45L) {
+                            lastLevelDispatchMs = now
+                            val boosted = (((rms - baselineEchoRms) / PEAK_RMS_RANGE).toFloat() + 0.35f)
+                                .coerceIn(0.35f, 1.0f)
+                            mainHandler.post { onAmplitudeChanged(boosted) }
+                        }
+                        if (hotFrameCount >= REQUIRED_HOT_FRAMES) {
+                            Log.i(
+                                TAG,
+                                "Live barge-in detected (rms=${rms.toInt()}, floor=${baselineEchoRms.toInt()}, thresh=${dynamicThreshold.toInt()}, aec=$aecActive, zcr=${"%.2f".format(zcr)})",
+                            )
+                            triggeredInterrupt = true
+                            isBargeInActive.set(false)
+                            break
+                        }
+                    } else {
+                        if (hotFrameCount > 0) hotFrameCount--
+                        // Track slow changes in ambient/speaker floor only when NOT spiked by user voice
+                        if (rms < dynamicThreshold * 0.85) {
+                            baselineEchoRms = baselineEchoRms * 0.92 + rms * 0.08
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Barge-in monitor exited cleanly due to error", t)
+            } finally {
+                if (bargeInGeneration.get() == myGen) {
+                    isBargeInActive.set(false)
+                }
+                releaseHardwareEffects()
+                recorder?.let { safeCloseRecorder(it) }
+                if (activeRecorder === recorder) {
+                    activeRecorder = null
+                }
+                releaseLatch.countDown()
+            }
+
+            // Fire interrupt strictly AFTER AudioRecord & hardware FX are 100% released so
+            // SpeechRecognizer immediately claims the mic with zero conflict!
+            if (triggeredInterrupt && !isReleased.get() && bargeInGeneration.get() == myGen) {
+                mainHandler.post { onSpeechInterrupt() }
+            }
+        }, "JarvishBargeInThread")
+        thread.isDaemon = true
+        thread.priority = Thread.NORM_PRIORITY + 1
+        thread.start()
     }
 
-    fun stopBargeInMonitor() {
-        isBargeInActive.set(false)
+    fun stopBargeInMonitor(waitForReleaseMs: Long = 0L) {
+        val wasActive = isBargeInActive.getAndSet(false)
+        bargeInGeneration.incrementAndGet()
         activeRecorder?.let { rec ->
             runCatching { rec.stop() }
+        }
+        if (wasActive && waitForReleaseMs > 0L) {
+            runCatching {
+                bargeInReleaseLatch?.await(waitForReleaseMs, TimeUnit.MILLISECONDS)
+            }
         }
     }
 
@@ -350,10 +523,15 @@ class JarvishVoiceCallManager(context: Context) {
         private const val TAG = "JarvishVoiceCallMgr"
         private const val SAMPLE_RATE_HZ = 16000
         private const val DEFAULT_BUFFER_BYTES = 2048
-        private const val ONSET_GRACE_MS = 280L
+        private const val ONSET_GRACE_MS = 320L
         private const val NOISE_FLOOR_RMS = 260.0
         private const val PEAK_RMS_RANGE = 3200.0
-        private const val BARGE_IN_RMS_THRESHOLD = 2200.0
+        private const val AEC_BARGE_IN_MIN_RMS = 1250.0
+        private const val NO_AEC_BARGE_IN_MIN_RMS = 2450.0
+        private const val AEC_ECHO_MULTIPLIER = 2.10
+        private const val NO_AEC_ECHO_MULTIPLIER = 2.65
+        private const val VOICE_ZCR_MIN = 0.02
+        private const val VOICE_ZCR_MAX = 0.38
         private const val REQUIRED_HOT_FRAMES = 3
         private val beepLock = Any()
         private var sharedBeepMuteCount = 0

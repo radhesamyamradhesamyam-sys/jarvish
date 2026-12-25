@@ -5,13 +5,21 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
@@ -32,7 +40,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * 0ms instant floating Cloud Circle Orb overlay service powered directly by the exact same
+ * Instant floating Cloud Circle Orb overlay service powered directly by the exact same
  * [GeminiReactiveCloudOrb] composable used inside LiveModeOverlay.
  *
  * Screen capture MediaProjection remains isolated in JarvishScreenCaptureService (compliant
@@ -47,27 +55,62 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
         @Volatile
         var isRunning: Boolean = false
 
+        @Volatile
+        private var activeInstance: JarvishInstantOrbService? = null
+
+        private val mainHandler = Handler(Looper.getMainLooper())
+
+        // Reactive attachment state so in-app UI yields immediately with zero duplicate orb
+        val isOrbAttachedState = mutableStateOf(false)
+
         // Shared reactive state for 60 FPS voice glow up/down
         val liveAmplitude = mutableFloatStateOf(0.10f)
         val liveModeState = mutableStateOf("LISTENING") // IDLE, LISTENING, THINKING, SPEAKING
         val liveEmotionState = mutableStateOf("NEUTRAL")
         val liveMutedState = mutableStateOf(false)
         val liveScreenShareState = mutableStateOf(false)
+        val liveAutoPilotState = mutableStateOf(JarvishServiceBridge.AutoPilotState())
 
-        fun start(context: Context): Boolean {
+        fun start(
+            context: Context,
+            mode: String? = null,
+            screenSharing: Boolean? = null,
+            amplitude: Float? = null,
+        ): Boolean {
+            if (!mode.isNullOrBlank()) liveModeState.value = mode
+            if (screenSharing != null) liveScreenShareState.value = screenSharing
+            if (amplitude != null) liveAmplitude.floatValue = amplitude.coerceIn(0.10f, 1.0f)
+            liveMutedState.value = false
+            JarvishServiceBridge.setOverlayPassThrough(false)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
                 return false
             }
-            val intent = Intent(context, JarvishInstantOrbService::class.java)
+
+            // 0ms fast path when service is already alive: re-show/attach directly without waiting for Binder IPC
+            val existing = activeInstance
+            if (existing != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    existing.ensureVisibleNow()
+                } else {
+                    mainHandler.post { existing.ensureVisibleNow() }
+                }
+                return true
+            }
+
+            val intent = Intent(context.applicationContext, JarvishInstantOrbService::class.java)
             return runCatching {
-                context.startService(intent)
+                context.applicationContext.startService(intent)
                 true
             }.getOrDefault(false)
         }
 
         fun stop(context: Context) {
+            isOrbAttachedState.value = false
             runCatching {
-                context.stopService(Intent(context, JarvishInstantOrbService::class.java))
+                context.applicationContext.stopService(
+                    Intent(context.applicationContext, JarvishInstantOrbService::class.java),
+                )
             }
         }
     }
@@ -86,24 +129,37 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        activeInstance = this
         savedStateController.performRestore(null)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
-        // Sync initial state from JarvishServiceBridge and observe updates live
-        observeBridgeState()
-
-        // 0ms Instant Orb Attach — appears immediately before MediaProjection or SpeechRecognizer callbacks
+        // Attach immediately BEFORE starting flow collectors so frame 1 paints without delay
         attachInstantCloudOrb()
-        JarvishServiceBridge.setOverlayVisible(true)
+        observeBridgeState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (floatingView == null) {
-            attachInstantCloudOrb()
-        }
+        ensureVisibleNow()
         return START_STICKY
+    }
+
+    private fun ensureVisibleNow() {
+        JarvishServiceBridge.setOverlayPassThrough(false)
+        val view = floatingView
+        if (view == null || !view.isAttachedToWindow) {
+            attachInstantCloudOrb()
+            return
+        }
+        view.visibility = View.VISIBLE
+        view.alpha = 1f
+        if ((params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+        isOrbAttachedState.value = true
+        JarvishServiceBridge.setOverlayVisible(true)
     }
 
     private fun observeBridgeState() {
@@ -129,6 +185,11 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
             }
         }
         serviceScope.launch {
+            JarvishServiceBridge.autoPilotState.collectLatest { ap ->
+                liveAutoPilotState.value = ap
+            }
+        }
+        serviceScope.launch {
             JarvishServiceBridge.overlayPassThrough.collectLatest { passThrough ->
                 val view = floatingView ?: return@collectLatest
                 val hasFlag = (params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
@@ -145,7 +206,18 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
 
     private fun attachInstantCloudOrb() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) return
-        if (floatingView != null) return
+        val existing = floatingView
+        if (existing != null) {
+            if (existing.isAttachedToWindow) {
+                existing.visibility = View.VISIBLE
+                existing.alpha = 1f
+                isOrbAttachedState.value = true
+                JarvishServiceBridge.setOverlayVisible(true)
+                return
+            }
+            runCatching { windowManager.removeView(existing) }
+            floatingView = null
+        }
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -179,53 +251,89 @@ class JarvishInstantOrbService : Service(), LifecycleOwner, SavedStateRegistryOw
                 val emotion by liveEmotionState
                 val muted by liveMutedState
                 val sharing by liveScreenShareState
+                val autoPilot by liveAutoPilotState
 
-                GeminiReactiveCloudOrb(
-                    mode = mode,
-                    voiceAmplitude = amp,
-                    orbSize = 92.dp,
-                    emotion = emotion,
-                    isMuted = muted,
-                    isScreenSharing = sharing,
-                    enableGestures = true,
-                    onTap = {
-                        // Tap stops speaking and immediately switches to listening mode.
-                        // Call JarvishCoreService directly when app is in background so orb works
-                        // even if MainActivity was paused or recreated during Screen Share.
-                        liveModeState.value = "LISTENING"
-                        liveAmplitude.floatValue = 0.25f
-                        if (JarvishServiceBridge.isAppInForeground.value) {
-                            sendBroadcast(Intent(ACTION_ORB_TAPPED).setPackage(packageName))
-                        } else {
-                            com.example.services.JarvishCoreService.askVoice(this@JarvishInstantOrbService)
-                        }
-                    },
-                    onDoubleTap = {
-                        stopSelf()
-                    },
-                    onDrag = { dx, dy ->
-                        val dm = resources.displayMetrics
-                        val orbPx = (92f * dm.density).toInt()
-                        val maxX = (dm.widthPixels - orbPx).coerceAtLeast(0)
-                        val maxY = (dm.heightPixels - orbPx).coerceAtLeast(0)
-                        params.x = (params.x + dx.toInt()).coerceIn(0, maxX)
-                        params.y = (params.y + dy.toInt()).coerceIn(0, maxY)
-                        floatingView?.let { attached ->
-                            runCatching { windowManager.updateViewLayout(attached, params) }
-                        }
-                    },
-                )
+                val isOutputActive = mode.equals("SPEAKING", ignoreCase = true) ||
+                    mode.equals("THINKING", ignoreCase = true)
+                val visuallyMuted = muted && !isOutputActive
+
+                Column(horizontalAlignment = Alignment.Start) {
+                    GeminiReactiveCloudOrb(
+                        mode = mode,
+                        voiceAmplitude = if (visuallyMuted) 0.18f else amp,
+                        orbSize = 92.dp,
+                        emotion = emotion,
+                        isMuted = visuallyMuted,
+                        isScreenSharing = sharing,
+                        enableGestures = true,
+                        onTap = {
+                            JarvishServiceBridge.setMicMuted(false)
+                            liveMutedState.value = false
+                            liveModeState.value = "LISTENING"
+                            liveAmplitude.floatValue = 0.30f
+                            if (JarvishServiceBridge.isAppInForeground.value) {
+                                sendBroadcast(Intent(ACTION_ORB_TAPPED).setPackage(packageName))
+                            } else {
+                                com.example.services.JarvishCoreService.askVoice(this@JarvishInstantOrbService)
+                            }
+                        },
+                        onDoubleTap = {
+                            if (autoPilot.isRunning) {
+                                JarvishServiceBridge.onAutoPilotStopRequested?.invoke()
+                            }
+                            stopSelf()
+                        },
+                        onLongPress = {
+                            liveModeState.value = "THINKING"
+                            liveAmplitude.floatValue = 0.42f
+                            com.example.services.JarvishCoreService.askScreenVision(this@JarvishInstantOrbService)
+                        },
+                        onDrag = { dx, dy ->
+                            val dm = resources.displayMetrics
+                            val orbPx = (92f * dm.density).toInt()
+                            val maxX = (dm.widthPixels - orbPx).coerceAtLeast(0)
+                            val maxY = (dm.heightPixels - orbPx).coerceAtLeast(0)
+                            params.x = (params.x + dx.toInt()).coerceIn(0, maxX)
+                            params.y = (params.y + dy.toInt()).coerceIn(0, maxY)
+                            floatingView?.let { attached ->
+                                runCatching { windowManager.updateViewLayout(attached, params) }
+                            }
+                        },
+                    )
+                    if (autoPilot.isRunning) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        JarvishAutoPilotFloatingPill(
+                            state = autoPilot,
+                            onCycleSpeed = {
+                                val next = if (autoPilot.speedMultiplier >= 5) 1 else autoPilot.speedMultiplier + 1
+                                JarvishServiceBridge.setAutoPilotSpeedMultiplier(next)
+                            },
+                            onTogglePause = {
+                                JarvishServiceBridge.onAutoPilotPauseToggleRequested?.invoke()
+                            },
+                            onStop = {
+                                JarvishServiceBridge.onAutoPilotStopRequested?.invoke()
+                            },
+                        )
+                    }
+                }
             }
         }
 
         runCatching {
             windowManager.addView(view, params)
             floatingView = view
+            isOrbAttachedState.value = true
+            JarvishServiceBridge.setOverlayVisible(true)
+        }.onFailure {
+            isOrbAttachedState.value = false
         }
     }
 
     override fun onDestroy() {
         isRunning = false
+        if (activeInstance === this) activeInstance = null
+        isOrbAttachedState.value = false
         serviceScope.cancel()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)

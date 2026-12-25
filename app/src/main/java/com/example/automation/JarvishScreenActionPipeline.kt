@@ -35,6 +35,12 @@ class JarvishScreenActionPipeline(
 
     fun isAccessibilityConnected(): Boolean = JarvishAccessibilityService.isConnected
 
+    fun isAccessibilityEnabledInSettings(): Boolean =
+        JarvishAccessibilityService.isEnabledInSettings(appContext)
+
+    suspend fun awaitAccessibilityConnected(maxWaitMs: Long = 1000L): Boolean =
+        JarvishAccessibilityService.awaitConnected(appContext, maxWaitMs) != null
+
     fun launchApp(name: String): String? = safeCall("launchApp") {
         JarvishServiceBridge.publishDeviceAction(
             id = "device_launch",
@@ -84,6 +90,18 @@ class JarvishScreenActionPipeline(
         return VISION_GESTURE_REGEX.containsMatchIn(clean) ||
             DEVANAGARI_TAP_KEYWORDS.any { clean.contains(it) } ||
             IN_APP_TARGET_KEYWORDS.any { clean.contains(it) }
+    }
+
+    /**
+     * Recognizes short direct visible-item commands spoken/typed inside an already opened external app
+     * (e.g., "search", "profile", "project", "video", "link", "new project") without hijacking
+     * general questions like "video kaise banate hain".
+     */
+    fun isDirectVisibleItemCommand(lower: String): Boolean {
+        val clean = lower.trim().trimEnd('?', '.', '!', '।')
+        if (clean.isEmpty() || clean.length > 36) return false
+        if (QUESTION_OR_CREATE_REGEX.containsMatchIn(clean)) return false
+        return DIRECT_ITEM_REGEX.containsMatchIn(clean)
     }
 
     fun getInteractiveScreenMap(maxItems: Int = 45): String = safeCall("getInteractiveScreenMap") {
@@ -193,13 +211,17 @@ class JarvishScreenActionPipeline(
 
         val service = JarvishAccessibilityService.instance
         if (service == null) {
+            val enabledInSettings = isAccessibilityEnabledInSettings()
             JarvishServiceBridge.publishDeviceAction(
                 id = actionId,
                 title = cleanTitle,
-                stage = "Accessibility Needed",
+                stage = if (enabledInSettings) "Accessibility Reconnecting" else "Accessibility Needed",
                 progressPercent = 25,
                 isFailed = true,
             )
+            if (enabledInSettings) {
+                return false to JarvishAccessibilityService.ACCESSIBILITY_RECONNECTING_PROMPT
+            }
             JarvishAccessibilityService.promptPermissionIfMissing(appContext)
             return false to JarvishAccessibilityService.ACCESSIBILITY_PERMISSION_PROMPT
         }
@@ -442,20 +464,32 @@ class JarvishScreenActionPipeline(
     companion object {
         private const val TAG = "JarvishScreenPipeline"
         private val VISION_GESTURE_REGEX = Regex(
-            "(tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|select\\s+|choose\\s+|hit\\s+|\\btap\\s+|\\bclick\\s+|dabao|daba\\s+do|daba\\s+de|chhuo|par\\s+click|pe\\s+click|par\\s+tap|pe\\s+tap|par\\s+dabao|pe\\s+dabao|yahan\\s+tap|yahan\\s+click|long\\s+press|press\\s+and\\s+hold|hold\\s+on|swipe\\s+(?:left|right|up|down)|drag\\s+from|two\\s+finger|2\\s+finger|multi[-\\s]?tap|multi[-\\s]?hold|game\\s+control|first\\s+video|second\\s+video|pehle\\s+video|pehla\\s+video|dusra\\s+video|teesra\\s+video)",
+            "(tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|select\\s+|choose\\s+|hit\\s+|\\btap\\s+|\\bclick\\s+|dabao|daba\\s+do|daba\\s+de|chhuo|par\\s+click|pe\\s+click|par\\s+tap|pe\\s+tap|par\\s+dabao|pe\\s+dabao|yahan\\s+tap|yahan\\s+click|long\\s+press|press\\s+and\\s+hold|hold\\s+on|swipe\\s+(?:left|right|up|down)|drag\\s+from|two\\s+finger|2\\s+finger|multi[-\\s]?tap|multi[-\\s]?hold|game\\s+control|first\\s+video|second\\s+video|pehle\\s+video|pehla\\s+video|dusra\\s+video|teesra\\s+video|open\\s+link|click\\s+link|link\\s+kholo|open\\s+project|new\\s+project|project\\s+kholo|video\\s+chalao|video\\s+kholo|play\\s+video|search\\s+bar|search\\s+kholo)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DIRECT_ITEM_REGEX = Regex(
+            "^(?:search|search\\s+bar|search\\s+box|profile|my\\s+profile|account|channel|project|projects|new\\s+project|video|videos|link|links|settings?|notifications?|menu|home|shorts|reels|library|history|create|upload|like|share|comment|comments|subscribe|follow|skip\\s+ad|edit\\s+profile|सर्च|प्रोफाइल|प्रोफ़ाइल|प्रोजेक्ट|वीडियो|लिंक|सेटिंग्स?|नोटिफिकेशन|मेनू|होम|शॉर्ट्स|रील्स|लाइक|शेयर|कमेंट|सब्सक्राइब)(?:\\s+(?:kholo|open|par|pe|click|tap|dabao|chalao|खोलो|पर|क्लिक|टैप|दबाओ))?$",
+            RegexOption.IGNORE_CASE,
+        )
+        private val QUESTION_OR_CREATE_REGEX = Regex(
+            "\\b(kaise|kya|kyu|kyon|kab|kahan|banao|bnana|banate|how|what|why|when|where|code|script|story|kahani|explain|meaning|tutorial)\\b",
             RegexOption.IGNORE_CASE,
         )
         private val DEVANAGARI_TAP_KEYWORDS = listOf(
             "टैप", "क्लिक", "दबाओ", "दबा दो", "छुओ", "पर क्लिक", "पर टैप", "पर दबा",
             "प्रोफाइल", "प्रोफ़ाइल", "सेटिंग", "सेटिंग्स", "सर्च", "नोटिफिकेशन", "घंटी",
-            "मेनू", "लाइक", "शेयर", "कमेंट", "सब्सक्राइब", "ऑर्डर", "शॉर्ट्स", "पहला वीडियो", "दूसरा वीडियो",
+            "मेनू", "लाइक", "शेयर", "कमेंट", "सब्सक्राइब", "ऑर्डर", "शॉर्ट्स",
+            "प्रोजेक्ट", "वीडियो", "लिंक", "टेक्स्ट", "पहला वीडियो", "दूसरा वीडियो",
         )
         private val IN_APP_TARGET_KEYWORDS = listOf(
             "profile kholo", "open profile", "my profile", "you tab", "account kholo",
             "open account", "channel kholo", "open channel", "setting kholo", "settings kholo",
-            "open setting", "open settings", "search kholo", "open search", "notification kholo",
-            "notifications kholo", "open notification", "open notifications", "bell icon",
-            "gear icon", "three dot", "3 dot", "menu kholo", "open menu", "more options",
+            "open setting", "open settings", "search kholo", "open search", "search bar",
+            "project kholo", "open project", "new project", "create project", "my project",
+            "video kholo", "open video", "video chalao", "play video",
+            "link kholo", "open link", "click link", "tap link", "text par click", "text pe click",
+            "notification kholo", "notifications kholo", "open notification", "open notifications",
+            "bell icon", "gear icon", "three dot", "3 dot", "menu kholo", "open menu", "more options",
             "order now", "buy now", "skip ad", "shorts kholo", "reels kholo",
             "subscriptions kholo", "comment kholo", "comments kholo", "like karo",
             "subscribe karo", "share karo", "download karo", "play karo", "pause karo",
