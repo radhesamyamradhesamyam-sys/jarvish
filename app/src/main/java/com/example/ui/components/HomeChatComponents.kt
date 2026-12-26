@@ -97,6 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.MessageEntity
@@ -336,20 +337,43 @@ fun JarvishModeAndSpeedBar(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = stringResource(R.string.mode_speed_label),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp,
-                        ),
-                        color = palette.textSecondary,
-                    )
+                    // AI-owned adaptive speed chip (default ON: AI decides 1x..5x dynamically per task)
+                    val aiAutoActive = autoPilotState.isAutoSpeed
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                com.example.services.JarvishServiceBridge.setAutoPilotAutoSpeed(true)
+                            }
+                            .testTag("autopilot_speed_ai_auto"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (aiAutoActive) palette.accentCyan else palette.surfaceGlass,
+                            border = BorderStroke(
+                                1.dp,
+                                if (aiAutoActive) palette.accentCyan else palette.glassBorder,
+                            ),
+                        ) {
+                            Text(
+                                text = if (aiAutoActive) "AI ${speedMultiplier}x" else "AI Auto",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = if (aiAutoActive) Color.White else palette.textPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         for (lvl in 1..5) {
-                            val selected = speedMultiplier == lvl
+                            val selected = !aiAutoActive && speedMultiplier == lvl
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -375,7 +399,7 @@ fun JarvishModeAndSpeedBar(
                                             fontWeight = FontWeight.Bold,
                                         ),
                                         color = if (selected) Color.White else palette.textPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     )
                                 }
                             }
@@ -406,8 +430,9 @@ fun JarvishModeAndSpeedBar(
                                     .background(if (autoPilotState.isPaused) Color(0xFFF59E0B) else palette.success),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
+                            val speedLabel = if (autoPilotState.isAutoSpeed) "AI ${autoPilotState.speedMultiplier}x" else "${autoPilotState.speedMultiplier}x"
                             Text(
-                                text = "${autoPilotState.domain} ${autoPilotState.speedMultiplier}x · ${autoPilotState.currentStep}",
+                                text = "${autoPilotState.domain} $speedLabel · ${autoPilotState.currentStep}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.textPrimary,
                                 maxLines = 1,
@@ -579,10 +604,15 @@ fun JarvishMessageList(
     speakingMessageId: Long?,
     isProcessingReply: Boolean,
     onReadAloudClick: (MessageEntity) -> Unit,
+    onFollowUpClick: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = JarvishHudColors
     val listState = rememberLazyListState()
+    val mindSnapshot by com.example.core.JarvishMindBus.state.collectAsStateWithLifecycle()
+    val lastAssistantId = androidx.compose.runtime.remember(messages) {
+        messages.lastOrNull { it.role == "assistant" }?.id
+    }
 
     LaunchedEffect(messages.size, isProcessingReply) {
         val target = if (isProcessingReply) messages.size else messages.lastIndex
@@ -635,8 +665,11 @@ fun JarvishMessageList(
                                 vertical = 12.dp,
                             ),
                         ) {
-                            val segments = androidx.compose.runtime.remember(message.content) {
-                                parseAssistantSegments(message.content)
+                            val (displayBody, sources) = androidx.compose.runtime.remember(message.content) {
+                                extractSourcesBlock(message.content)
+                            }
+                            val segments = androidx.compose.runtime.remember(displayBody) {
+                                parseAssistantSegments(displayBody)
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 segments.forEach { segment ->
@@ -655,6 +688,9 @@ fun JarvishMessageList(
                                             )
                                         }
                                     }
+                                }
+                                if (sources.isNotEmpty()) {
+                                    JarvishSourcesSection(sources = sources)
                                 }
                             }
 
@@ -693,6 +729,12 @@ fun JarvishMessageList(
                             }
                         }
                     }
+                }
+                if (!isProcessingReply && message.id == lastAssistantId) {
+                    JarvishLastThoughtTrace(
+                        snapshot = mindSnapshot,
+                        onFollowUpClick = onFollowUpClick,
+                    )
                 }
             } else {
                 Column(
@@ -788,25 +830,29 @@ fun JarvishMessageList(
 
         if (isProcessingReply) {
             item(key = "thinking_row") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    JarvishMiniCloudOrb(size = 22.dp)
-                    Spacer(modifier = Modifier.width(12.dp))
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.accentCyan,
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = stringResource(R.string.live_state_thinking),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = palette.textSecondary,
-                    )
+                if (mindSnapshot.isActive) {
+                    JarvishLiveThinkingCard(snapshot = mindSnapshot)
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        JarvishMiniCloudOrb(size = 22.dp)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.accentCyan,
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.live_state_thinking),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    }
                 }
             }
         }

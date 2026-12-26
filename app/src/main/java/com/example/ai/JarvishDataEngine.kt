@@ -51,13 +51,16 @@ class JarvishDataEngine(
     @Volatile
     var onWebResult: ((query: String, text: String, source: String, emotion: String) -> Unit)? = null
 
+    @Volatile
+    var lastHttpError: String? = null
+        private set
+
     fun hasActiveInternet(): Boolean = runCatching {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(false)
 
     suspend fun query(
@@ -69,6 +72,34 @@ class JarvishDataEngine(
         if (trimmed.isEmpty()) {
             return@withContext DataEngineResponse(
                 text = "Ji Sir, JARVIS hazir hai. Bataiye aaj kya mission hai?",
+                source = "local",
+                emotion = "HAPPY",
+            )
+        }
+        val normGreeting = trimmed.lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+        val greetSet = setOf(
+            "hi", "hii", "hiii", "hiiii", "hy", "hyy", "hai", "haii", "haiii", "hay", "hayy",
+            "hye", "hey", "heyy", "hello", "helo", "hlo", "hloo", "heloo", "helloo",
+            "hellow", "helow", "heloww", "hullo", "hellu",
+            "namaste", "namaskar", "pranam", "ram ram", "salam", "jarvis", "jarvish",
+            "हेलो", "हैलो", "हलो", "हेल्लो", "हैलौ", "हाय", "हाई", "हे", "हई",
+            "नमस्ते", "नमस्कार", "प्रणाम", "जार्विस", "जार्विश",
+        )
+        if (normGreeting in greetSet) {
+            val isHindiScript = trimmed.any { it in '\u0900'..'\u097F' }
+            val isHelloStyle = normGreeting in setOf(
+                "hello", "helo", "hlo", "hloo", "heloo", "helloo", "hellow", "helow", "heloww",
+                "hullo", "hellu", "namaste", "namaskar", "pranam", "ram ram", "salam",
+                "हेलो", "हैलो", "हलो", "हेल्लो", "हैलौ", "नमस्ते", "नमस्कार", "प्रणाम",
+            )
+            return@withContext DataEngineResponse(
+                text = com.example.core.JarvishGeminiBrain.nextRespectfulGreeting(
+                    isHelloStyle = isHelloStyle,
+                    isHindiScript = isHindiScript,
+                    isEnglish = !preferHindi && !isHindiScript,
+                ),
                 source = "local",
                 emotion = "HAPPY",
             )
@@ -712,15 +743,21 @@ class JarvishDataEngine(
             .header("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
             .build()
         client.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return null
+            if (!response.isSuccessful) {
+                lastHttpError = "HTTP ${response.code} (${url.substringAfter("://").substringBefore("/")})"
+                return null
+            }
             val body = response.body ?: return null
             val bytes = body.source().use { source ->
                 source.request(MAX_RESPONSE_BYTES + 1)
                 val size = minOf(source.buffer.size, MAX_RESPONSE_BYTES)
                 source.buffer.readByteArray(size)
             }
+            lastHttpError = null
             String(bytes, StandardCharsets.UTF_8)
         }
+    }.onFailure { err ->
+        lastHttpError = "${err.javaClass.simpleName}: ${err.message?.take(60).orEmpty()}"
     }.getOrNull()
 
     private fun cleanHtmlText(raw: String): String =

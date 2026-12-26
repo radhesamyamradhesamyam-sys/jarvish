@@ -23,6 +23,7 @@ import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -118,8 +119,9 @@ class JarvishGeminiBrain(
         systemInstruction = content { text(instructionText) },
         tools = if (enableSearchTool) listOf(Tool.googleSearch()) else null,
         generationConfig = generationConfig {
-            temperature = 0.85f
-            topP = 0.95f
+            temperature = 0.55f
+            topP = 0.92f
+            maxOutputTokens = 8192
             thinkingConfig = thinkingConfig {
                 thinkingLevel = level
             }
@@ -240,6 +242,13 @@ class JarvishGeminiBrain(
     @Volatile
     private var lastCallSucceeded: Boolean = false
 
+    @Volatile
+    var lastErrorReason: String? = null
+        private set
+
+    @Volatile
+    private var searchToolSupported: Boolean = true
+
     fun isFirebaseReady(): Boolean = runCatching {
         FirebaseApp.getApps(appContext).isNotEmpty()
     }.getOrDefault(false)
@@ -251,9 +260,84 @@ class JarvishGeminiBrain(
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        // Do NOT require NET_CAPABILITY_VALIDATED — many Jio/Airtel/hotspot/VPN/Private-DNS networks
+        // report false even when live HTTPS works normally.
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(false)
+
+    private fun isNetworkValidated(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
+
+    internal fun isNonRetryableAuthError(e: Exception): Boolean =
+        isNonRetryableAuthMessage("${e.javaClass.simpleName} ${e.message.orEmpty()}")
+
+    internal fun isSearchToolConfigError(e: Exception): Boolean =
+        isSearchToolConfigErrorMessage(e.message.orEmpty())
+
+    fun formatShortFailureReason(e: Throwable?): String {
+        if (e == null) return "unknown error"
+        val raw = "${e.javaClass.simpleName}: ${e.message.orEmpty()}".trim()
+        val low = raw.lowercase(Locale.ROOT)
+        return when {
+            low.contains("app check") || low.contains("appcheck") || low.contains("403") || low.contains("attestation") ->
+                if (com.example.BuildConfig.DEBUG) {
+                    "App Check 403 — DEBUG APK me AI Studio token nahi mila; Release APK ya AI Studio preview use karein."
+                } else {
+                    "App Check / Permission 403 — Firebase ne request reject ki."
+                }
+            low.contains("401") || low.contains("unauthenticated") ->
+                "Auth 401 — Firebase authentication/token accept nahi hua."
+            low.contains("api has not been used") || low.contains("not enabled") ->
+                "Firebase AI Logic API project me enabled nahi hai."
+            low.contains("404") || low.contains("not found") ->
+                "Model not found (404) — chuna hua Gemini model abhi available nahi hai."
+            low.contains("safety") || low.contains("blocked") ->
+                "Safety filter — is sawal ka jawab safety policy ne block kar diya."
+            low.contains("429") || low.contains("quota") || low.contains("resource_exhausted") || low.contains("rate limit") ->
+                "Quota limit (429) — Gemini ki request limit abhi full hai."
+            low.contains("503") || low.contains("504") || low.contains("overloaded") || low.contains("unavailable") || low.contains("high demand") ->
+                "Server busy (503) — Gemini abhi slow/overloaded hai."
+            e is TimeoutCancellationException || low.contains("timeout") || low.contains("deadline") ->
+                "Timeout — server ne samay par jawab nahi diya."
+            low.contains("unknownhost") || low.contains("unable to resolve") || low.contains("failed to connect") || low.contains("network") ->
+                "Network/DNS error — phone se Gemini server reachable nahi hua."
+            low.contains("400") || low.contains("invalid_argument") ->
+                "Request config error (400) — ${e.message?.take(70).orEmpty()}"
+            else -> "${e.javaClass.simpleName}: ${e.message?.take(90).orEmpty()}"
+        }
+    }
+
+    fun buildDiagnosticSummary(): String {
+        val fbReady = isFirebaseReady()
+        val net = hasActiveInternet()
+        val validated = isNetworkValidated()
+        val buildKind = if (com.example.BuildConfig.DEBUG) "DEBUG" else "RELEASE"
+        val webErr = dataEngine.lastHttpError
+        return buildString {
+            append("AI Data Live Status:\n")
+            append("• Firebase Ready: ${if (fbReady) "ON" else "OFF (google-services missing)"}\n")
+            append("• Build Mode: $buildKind")
+            if (com.example.BuildConfig.DEBUG) {
+                append(" (Sideloaded Debug APK me App Check 403 aa sakta hai)")
+            }
+            append("\n")
+            append("• Internet: ${if (net) "ON" else "OFF"}")
+            if (net) append(if (validated) " (validated)" else " (unvalidated/private DNS)")
+            append("\n")
+            append("• Gemini Search Tool: ${if (searchToolSupported) "ON" else "AUTO-OFF (fallback mode)"}\n")
+            append("• Training Pack: v${com.example.training.JarvishAdvancedKnowledgePack.PACK_VERSION}\n")
+            append("• Last Gemini Call: ${if (lastCallSucceeded) "SUCCESS" else "FAILED / PENDING"}\n")
+            append("• Last AI Error: ${lastErrorReason ?: "koi error record nahi hua"}")
+            if (!webErr.isNullOrBlank()) {
+                append("\n• Last Web Error: $webErr")
+            }
+        }
+    }
 
     fun clearHistory() {
         synchronized(historyLock) {
@@ -278,6 +362,8 @@ class JarvishGeminiBrain(
         val promptWithHint = buildPromptWithHint(cleanedPrompt, preferHindi)
         val primary = if (isVoiceMode) primaryVoiceModel else primaryTextModel
         val fallback = if (isVoiceMode) fallbackVoiceModel else fallbackTextModel
+        val plainPrimary = if (isVoiceMode) plainPrimaryVoiceModel else plainPrimaryTextModel
+        val plainFallback = if (isVoiceMode) plainFallbackVoiceModel else plainFallbackTextModel
         val snapshotHistory = synchronized(historyLock) { chatHistory.toList() }
 
         val emittedChunks = StringBuilder()
@@ -326,29 +412,56 @@ class JarvishGeminiBrain(
             }
         }
 
-        try {
-            withTimeout(PRIMARY_TIMEOUT_MS) { collectFromModel(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            if (emittedChunks.isNotEmpty()) throw e
-            Log.w(TAG, "Primary stream timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
-            rawBuffer.setLength(0)
-            tagResolved = false
-            withTimeout(FALLBACK_TIMEOUT_MS) { collectFromModel(fallback) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e) || emittedChunks.isNotEmpty()) {
+        val runStreamWithModels: suspend (GenerativeModel, GenerativeModel) -> Unit = { p, f ->
+            try {
+                withTimeout(PRIMARY_TIMEOUT_MS) { collectFromModel(p) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                if (emittedChunks.isNotEmpty()) throw e
+                Log.w(TAG, "Primary stream timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+                rawBuffer.setLength(0)
+                tagResolved = false
+                withTimeout(FALLBACK_TIMEOUT_MS) { collectFromModel(f) }
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Exception) {
+                if (!isTransientAiFailure(e) || emittedChunks.isNotEmpty()) {
+                    throw e
+                }
+                Log.w(TAG, "Primary stream hit transient error; falling back to $FALLBACK_MODEL", e)
+                rawBuffer.setLength(0)
+                tagResolved = false
+                withTimeout(FALLBACK_TIMEOUT_MS) { collectFromModel(f) }
             }
-            Log.w(TAG, "Primary stream hit transient error; falling back to $FALLBACK_MODEL", e)
-            rawBuffer.setLength(0)
-            tagResolved = false
-            withTimeout(FALLBACK_TIMEOUT_MS) { collectFromModel(fallback) }
+        }
+
+        if (searchToolSupported) {
+            try {
+                runStreamWithModels(primary, fallback)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (groundedErr: Exception) {
+                if (isNonRetryableAuthError(groundedErr) || emittedChunks.isNotEmpty()) {
+                    lastCallSucceeded = false
+                    lastErrorReason = formatShortFailureReason(groundedErr)
+                    throw groundedErr
+                }
+                if (isSearchToolConfigError(groundedErr)) {
+                    searchToolSupported = false
+                }
+                Log.w(TAG, "Grounded voice stream failed; retrying without googleSearch tool", groundedErr)
+                rawBuffer.setLength(0)
+                tagResolved = false
+                runStreamWithModels(plainPrimary, plainFallback)
+            }
+        } else {
+            runStreamWithModels(plainPrimary, plainFallback)
         }
 
         val finalText = emittedChunks.toString().trim()
         if (finalText.isNotBlank()) {
+            lastCallSucceeded = true
+            lastErrorReason = null
             recordTurn(cleanedPrompt, finalText)
         }
     }
@@ -389,12 +502,63 @@ class JarvishGeminiBrain(
         val plainFallback = if (isVoiceMode) plainFallbackVoiceModel else plainFallbackTextModel
         val snapshotHistory = synchronized(historyLock) { chatHistory.toList() }
 
+        val groundingSources = LinkedHashMap<String, String>()
+        var writingStepMarked = false
+        JarvishMindBus.recordStep(
+            id = "gemini_think",
+            label = if (searchToolSupported) "Gemini se research & soch chal rahi hai" else "Gemini se deep logic soch raha hoon",
+            detail = if (isVoiceMode) "Voice" else "Altara Pro",
+            done = false,
+            phase = if (searchToolSupported) "Web research aur soch chal rahi hai…" else "Deep logic soch raha hoon…",
+        )
         val runStream: suspend (GenerativeModel) -> String = { model ->
             val chat = model.startChat(history = snapshotHistory)
             val buffer = StringBuilder()
+            groundingSources.clear()
+            writingStepMarked = false
             chat.sendMessageStream(promptWithHint).collect { chunk ->
+                // Extract real Google Search grounding search queries & source links
+                runCatching {
+                    val gm = chunk.candidates.firstOrNull()?.groundingMetadata
+                    val gmQueries = gm?.webSearchQueries.orEmpty()
+                    val gmChunks = gm?.groundingChunks
+                    var newlyAdded = false
+                    if (!gmChunks.isNullOrEmpty()) {
+                        for (gc in gmChunks) {
+                            val web = gc.web ?: continue
+                            val uri = web.uri?.trim().orEmpty()
+                            if ((uri.startsWith("https://") || uri.startsWith("http://")) &&
+                                groundingSources.size < MAX_GROUNDING_SOURCES &&
+                                !groundingSources.containsKey(uri)
+                            ) {
+                                val fallbackHost = runCatching {
+                                    android.net.Uri.parse(uri).host?.removePrefix("www.")
+                                }.getOrNull().orEmpty().ifBlank { "Web Source" }
+                                val title = web.title?.trim().orEmpty().ifBlank { fallbackHost }.take(72)
+                                groundingSources[uri] = title
+                                newlyAdded = true
+                            }
+                        }
+                    }
+                    if (gmQueries.isNotEmpty() || newlyAdded) {
+                        JarvishMindBus.recordSearchActivity(
+                            queries = gmQueries,
+                            sourceCount = groundingSources.size,
+                        )
+                    }
+                }
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
+                    if (!writingStepMarked) {
+                        writingStepMarked = true
+                        JarvishMindBus.recordStep(
+                            id = "draft",
+                            label = "Verify karke jawab likh raha hoon",
+                            detail = if (groundingSources.isNotEmpty()) "${groundingSources.size} sources" else "Live stream",
+                            done = false,
+                            phase = "Jawab likh raha hoon…",
+                        )
+                    }
                     buffer.append(delta)
                     if (onPartialChunk != null) {
                         val current = buffer.toString()
@@ -418,54 +582,118 @@ class JarvishGeminiBrain(
         }
 
         return@withContext try {
-            val rawFullText = try {
-                runWithFallback(primary, fallback, runStream)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (groundedErr: Exception) {
-                Log.w(
-                    TAG,
-                    "Grounded Gemini call failed (${groundedErr.javaClass.simpleName}: ${groundedErr.message}); retrying without googleSearch tool",
-                    groundedErr,
-                )
+            val rawFullText = if (searchToolSupported) {
+                try {
+                    runWithFallback(primary, fallback, runStream)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (groundedErr: Exception) {
+                    if (isNonRetryableAuthError(groundedErr)) {
+                        throw groundedErr
+                    }
+                    if (isSearchToolConfigError(groundedErr)) {
+                        searchToolSupported = false
+                    }
+                    Log.w(
+                        TAG,
+                        "Grounded Gemini call failed (${groundedErr.javaClass.simpleName}: ${groundedErr.message}); retrying without googleSearch tool",
+                        groundedErr,
+                    )
+                    JarvishMindBus.recordStep(
+                        id = "retry_plain",
+                        label = "Direct Gemini mode se dubara koshish",
+                        detail = "Search tool unavailable",
+                        done = false,
+                        phase = "Direct reasoning se try kar raha hoon…",
+                    )
+                    runWithFallback(plainPrimary, plainFallback, runStream)
+                }
+            } else {
                 runWithFallback(plainPrimary, plainFallback, runStream)
             }
 
             if (rawFullText.isBlank()) {
-                fallbackReplyWithWebOrPersona(
+                lastCallSucceeded = false
+                lastErrorReason = "Gemini ne blank response diya."
+                val fb = fallbackReplyWithWebOrPersona(
                     rawQuestion = rawUserQuestion,
                     isVoiceMode = isVoiceMode,
                     preferHindi = !userPrefersEnglish,
+                    errorReason = lastErrorReason,
                 )
+                JarvishMindBus.finish(rawUserQuestion, (fb as? GeminiResult.Success)?.text.orEmpty(), showFollowUps = false)
+                fb
             } else {
                 val (emotion, strippedText) = extractEmotionAndCleanText(rawFullText)
-                val formatted = if (isVoiceMode) {
+                val baseFormatted = if (isVoiceMode) {
                     JarvishResponseFormatter.formatForVoice(strippedText, MAX_VOICE_WORDS)
                         .ifBlank { JarvishResponseFormatter.stripMarkdownForSpeech(strippedText) }
                 } else {
                     JarvishResponseFormatter.cleanTextKeepingLines(strippedText)
                 }
+                val formatted = if (!isVoiceMode && groundingSources.isNotEmpty()) {
+                    buildString {
+                        append(baseFormatted)
+                        append("\n\nSources:\n")
+                        groundingSources.entries.forEach { (url, title) ->
+                            append("• ").append(title).append(" — ").append(url).append('\n')
+                        }
+                    }.trimEnd()
+                } else {
+                    baseFormatted
+                }
 
-                recordTurn(rawUserQuestion, formatted)
+                recordTurn(rawUserQuestion, baseFormatted)
                 lastCallSucceeded = true
+                lastErrorReason = null
+                JarvishMindBus.finish(
+                    userQuery = rawUserQuestion,
+                    assistantReply = formatted,
+                    showFollowUps = !isVoiceMode,
+                )
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.w(TAG, "Gemini chat timed out; switching to zero-key real web search fallback", e)
-            fallbackReplyWithWebOrPersona(
+            lastCallSucceeded = false
+            lastErrorReason = formatShortFailureReason(e)
+            Log.w(TAG, "Gemini chat timed out ($lastErrorReason); switching to web search fallback", e)
+            JarvishMindBus.recordStep(
+                id = "fallback",
+                label = "Live web backup se dhoondh raha hoon",
+                detail = "Timeout fallback",
+                done = false,
+                phase = "Web backup try kar raha hoon…",
+            )
+            val fb = fallbackReplyWithWebOrPersona(
                 rawQuestion = rawUserQuestion,
                 isVoiceMode = isVoiceMode,
                 preferHindi = !userPrefersEnglish,
+                errorReason = lastErrorReason,
             )
+            JarvishMindBus.finish(rawUserQuestion, (fb as? GeminiResult.Success)?.text.orEmpty(), showFollowUps = false)
+            fb
         } catch (e: CancellationException) {
+            JarvishMindBus.clear()
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini chat unavailable (${e.javaClass.simpleName}: ${e.message}); using real web search fallback", e)
-            fallbackReplyWithWebOrPersona(
+            lastCallSucceeded = false
+            lastErrorReason = formatShortFailureReason(e)
+            Log.e(TAG, "Gemini chat unavailable ($lastErrorReason); using web search fallback", e)
+            JarvishMindBus.recordStep(
+                id = "fallback",
+                label = "Live web backup se dhoondh raha hoon",
+                detail = "Fallback mode",
+                done = false,
+                phase = "Web backup try kar raha hoon…",
+            )
+            val fb = fallbackReplyWithWebOrPersona(
                 rawQuestion = rawUserQuestion,
                 isVoiceMode = isVoiceMode,
                 preferHindi = !userPrefersEnglish,
+                errorReason = lastErrorReason,
             )
+            JarvishMindBus.finish(rawUserQuestion, (fb as? GeminiResult.Success)?.text.orEmpty(), showFollowUps = false)
+            fb
         }
     }
 
@@ -479,11 +707,26 @@ class JarvishGeminiBrain(
         rawQuestion: String,
         isVoiceMode: Boolean,
         preferHindi: Boolean,
+        errorReason: String? = null,
     ): GeminiResult = withContext(Dispatchers.IO) {
         val cleaned = rawQuestion.trim()
         matchFastPersonaReply(cleaned, preferHindi)?.let { (reply, emotion) ->
             recordTurn(cleaned, reply)
             return@withContext GeminiResult.Success(text = reply, emotion = emotion)
+        }
+
+        // Never dump Wikipedia dictionary text when the user asked for a script, story, code, or logic!
+        if (isCreativeOrLogicPrompt(cleaned)) {
+            val offline = !hasActiveInternet()
+            val detail = errorReason ?: lastErrorReason
+            val msg = if (offline) {
+                "Abhi internet band hai, isliye poora AI jawab/script generate nahi ho paya. Net chalu hote hi dubara boliye."
+            } else if (!detail.isNullOrBlank()) {
+                "AI se response nahi mil paya.\nAsli wajah: $detail"
+            } else {
+                "Abhi AI engine se response lene mein temporary dikkat aayi. Kripya dubara bhejiye."
+            }
+            return@withContext GeminiResult.Error(message = msg, isTransientNetwork = true)
         }
 
         val dataRes = dataEngine.query(
@@ -492,13 +735,18 @@ class JarvishGeminiBrain(
             isVoiceMode = isVoiceMode,
         )
         if (dataRes.isOffline || dataRes.source == "none" || dataRes.text.isBlank()) {
+            val detail = errorReason ?: lastErrorReason
+            val withReason = if (!detail.isNullOrBlank() && !dataRes.isOffline) {
+                "${dataRes.text}\nAsli wajah: $detail"
+            } else {
+                dataRes.text
+            }
             return@withContext GeminiResult.Error(
-                message = dataRes.text,
+                message = withReason,
                 isTransientNetwork = dataRes.isOffline,
             )
         }
         recordTurn(cleaned, dataRes.text)
-        lastCallSucceeded = true
         GeminiResult.Success(text = dataRes.text, emotion = dataRes.emotion)
     }
 
@@ -511,6 +759,7 @@ class JarvishGeminiBrain(
         isVoiceMode: Boolean,
         preferHindi: Boolean = true,
         accessibilityNodes: List<String> = emptyList(),
+        onPartialChunk: ((JarvishResponseChunk) -> Unit)? = null,
     ): GeminiResult {
         if (!isFirebaseReady()) {
             return GeminiResult.Error(
@@ -522,11 +771,12 @@ class JarvishGeminiBrain(
             BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size)
         }.getOrNull() ?: return GeminiResult.Error("Could not decode screen image.")
 
-        val primary = if (isVoiceMode) primaryVoiceModel else primaryTextModel
-        val fallback = if (isVoiceMode) fallbackVoiceModel else fallbackTextModel
+        // Use non-search multimodal models so live screen frames never conflict with Search tool calls
+        val primary = if (isVoiceMode) plainPrimaryVoiceModel else plainPrimaryTextModel
+        val fallback = if (isVoiceMode) plainFallbackVoiceModel else plainFallbackTextModel
 
         val nodeHint = if (accessibilityNodes.isNotEmpty()) {
-            "\nVisible screen text labels: ${accessibilityNodes.take(30).joinToString(" | ").take(1000)}"
+            "\nVisible screen text labels: ${accessibilityNodes.take(35).joinToString(" | ").take(1200)}"
         } else {
             ""
         }
@@ -553,10 +803,35 @@ class JarvishGeminiBrain(
         return try {
             val reply = runWithFallback(primary, fallback) { model ->
                 val buffer = StringBuilder()
+                var activeEmotion = JarvishEmotion.NEUTRAL.name
+                var tagResolved = false
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
+                        if (onPartialChunk != null) {
+                            val current = buffer.toString()
+                            if (!tagResolved) {
+                                val m = EMOTION_TAG_REGEX.find(current)
+                                if (m != null) {
+                                    activeEmotion = JarvishEmotion.fromTag(m.groupValues[1]).name
+                                    tagResolved = true
+                                } else if (current.length >= 16 || current.contains('\n')) {
+                                    tagResolved = true
+                                }
+                            }
+                            if (tagResolved) {
+                                val strippedNow = stripLeadingEmotionTag(current)
+                                val cleanNow = if (isVoiceMode) {
+                                    JarvishResponseFormatter.stripMarkdownForSpeech(strippedNow)
+                                } else {
+                                    JarvishResponseFormatter.cleanTextKeepingLines(strippedNow)
+                                }
+                                if (cleanNow.isNotBlank()) {
+                                    onPartialChunk(JarvishResponseChunk(activeEmotion, cleanNow))
+                                }
+                            }
+                        }
                     }
                 }
                 buffer.toString().trim()
@@ -572,17 +847,22 @@ class JarvishGeminiBrain(
                 }
                 recordTurn(question, formatted)
                 lastCallSucceeded = true
+                lastErrorReason = null
                 GeminiResult.Success(text = formatted, emotion = emotion)
             }
         } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Gemini vision timed out after fallback", e)
-            GeminiResult.Error("Screen analysis timed out. Please try again.", isTransientNetwork = true)
+            lastCallSucceeded = false
+            lastErrorReason = formatShortFailureReason(e)
+            Log.e(TAG, "Gemini vision timed out after fallback ($lastErrorReason)", e)
+            GeminiResult.Error("Screen analysis timed out.\nAsli wajah: $lastErrorReason", isTransientNetwork = true)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Gemini vision failed", e)
+            lastCallSucceeded = false
+            lastErrorReason = formatShortFailureReason(e)
+            Log.e(TAG, "Gemini vision failed ($lastErrorReason)", e)
             GeminiResult.Error(
-                message = e.localizedMessage ?: "Screen analysis failed.",
+                message = "Screen analysis failed.\nAsli wajah: $lastErrorReason",
                 isTransientNetwork = isConnectivityError(e),
             )
         } finally {
@@ -997,18 +1277,28 @@ JARVIS: "${jarvishReply.take(800)}"
     private fun buildPromptWithHint(cleanedPrompt: String, preferHindi: Boolean): String {
         val rawQuestion = extractRawUserQuestion(cleanedPrompt)
         val hasDevanagari = rawQuestion.any { it in '\u0900'..'\u097F' }
+        val wantsDeepContent = isCreativeOrLogicPrompt(rawQuestion)
         val languageHint = when {
             hasDevanagari ->
-                "Respond in natural, respectful Hindi (Devanagari script) matching the user's language, calling them 'सर' or 'बॉस'. Stay loyal, ultra-smart, witty, and concise. Always start with one emotion tag."
+                "Respond in clean, respectful Hindi (Devanagari script). Never tease, mock, or repeat canned lines. Start with one emotion tag."
             preferHindi ->
-                "Respond in natural Hinglish (Roman script, matching the user's tone and script) or Hindi if they used Hindi, calling the user 'Sir' or 'Boss'. Stay loyal, ultra-smart, witty, and concise like Iron Man's JARVIS. Always start with one emotion tag."
+                "Respond in clean, natural, respectful Hinglish (Roman script). Never tease, mock, or repeat canned lines. Start with one emotion tag."
             else ->
-                "Respond in crisp, witty, loyal English (matching the user's language), calling the user 'Sir' or 'Boss' like Iron Man's JARVIS. Always start with one emotion tag."
+                "Respond in clean, respectful, direct English. Never tease, mock, or repeat canned lines. Start with one emotion tag."
         }
-        return "$cleanedPrompt\n\n[$languageHint]"
+        val depthHint = if (wantsDeepContent) {
+            "Address the user respectfully as Boss. DELIVER COMPLETE, PRACTICAL OUTPUT — DO NOT cut short or give a 2-line teaser! " +
+                "If asked for a script/story/dialogue: write the FULL ready-to-use script (Title, Hook, Scene-by-scene dialogue, Visual/Camera notes, Ending/CTA). " +
+                "If asked for logic/reasoning/plan: explain clear step-by-step What -> Why -> How -> Next Action. " +
+                "If asked for code: write complete, clean, working code inside fenced markdown code blocks (```language ... ```) with brief logic explanation. " +
+                "For any factual claim you cannot verify, DO NOT guess — clearly say 'Boss, iski pakki jankari nahi mili.'"
+        } else {
+            "Address the user respectfully as Boss. Use Google Search grounding for news, current facts, apps, or verification. If verified info is not found, DO NOT guess — clearly say 'Boss, iski pakki jankari nahi mili.' Put any code inside fenced markdown code blocks (```language ... ```)."
+        }
+        return "$cleanedPrompt\n\n[$languageHint $depthHint]"
     }
 
-    private fun extractRawUserQuestion(prompt: String): String {
+    internal fun extractRawUserQuestion(prompt: String): String {
         val marker = "[BOSS CURRENT QUESTION]:"
         val idx = prompt.indexOf(marker)
         if (idx == -1) return prompt.trim()
@@ -1031,13 +1321,34 @@ JARVIS: "${jarvishReply.take(800)}"
     }
 
     private fun matchFastPersonaReply(raw: String, preferHindi: Boolean): Pair<String, String>? {
-        val normalized = raw.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+        // Keep \p{M} combining marks so Devanagari Hindi words like "हेलो", "नमस्ते", "कैसे" are NOT shredded!
+        val normalized = raw.lowercase().replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), " ")
             .replace(Regex("\\s+"), " ").trim()
+        val isHindiScript = raw.any { it in '\u0900'..'\u097F' }
+        val isHelloStyle = normalized in HELLO_STYLE_TRIGGERS
         if (normalized.isEmpty()) {
-            return GREETING_HINGLISH to JarvishEmotion.HAPPY.name
+            return nextRespectfulGreeting(
+                isHelloStyle = false,
+                isHindiScript = isHindiScript,
+                isEnglish = !preferHindi && !isHindiScript,
+            ) to JarvishEmotion.HAPPY.name
         }
-        if (normalized in GREETING_TRIGGERS) {
-            val reply = if (preferHindi) GREETING_HINGLISH else GREETING_ENGLISH
+        if (normalized in GREETING_TRIGGERS || normalized.split(' ').let { it.size <= 3 && it.first() in GREETING_LEAD_WORDS && it.none { w -> w.length >= 6 && w !in GREETING_FILLER_WORDS } }) {
+            val isExplicitEnglish = !preferHindi && !isHindiScript && normalized in setOf(
+                "hi", "hii", "hiii", "hello", "hey", "good morning", "good afternoon", "good evening",
+            )
+            return nextRespectfulGreeting(
+                isHelloStyle = isHelloStyle,
+                isHindiScript = isHindiScript,
+                isEnglish = isExplicitEnglish,
+            ) to JarvishEmotion.HAPPY.name
+        }
+        if (HOW_ARE_YOU_TRIGGERS.any { normalized == it || normalized.startsWith("$it ") }) {
+            val reply = when {
+                isHindiScript -> "मैं बिल्कुल ठीक हूँ, धन्यवाद। आप बताइए, आज क्या काम करना है?"
+                preferHindi -> "Main bilkul theek hoon, dhanyawad. Aap bataiye, aaj kis kaam mein madad karoon?"
+                else -> "I'm doing well, thank you. How can I help you today?"
+            }
             return reply to JarvishEmotion.HAPPY.name
         }
         if (CODING_GENERIC_TRIGGERS.any { normalized == it || normalized.startsWith("$it ") } &&
@@ -1045,9 +1356,7 @@ JARVIS: "${jarvishReply.take(800)}"
         ) {
             return CODING_CLARIFY_REPLY to JarvishEmotion.EXCITED.name
         }
-        if (normalized == "who are you" || normalized == "kaun ho" || normalized == "tum kaun ho" ||
-            normalized == "aap kaun ho" || normalized == "what is your name"
-        ) {
+        if (normalized in IDENTITY_TRIGGERS) {
             return IDENTITY_HINGLISH to JarvishEmotion.NEUTRAL.name
         }
         return null
@@ -1117,6 +1426,7 @@ JARVIS: "${jarvishReply.take(800)}"
         private const val MAX_HISTORY_MESSAGES = 16 // 8 user/model turns
         private const val MAX_VOICE_WORDS = 42
         private const val MAX_IMAGE_DIM_PX = 1280
+        private const val MAX_GROUNDING_SOURCES = 6
 
         private val EMOTION_TAG_REGEX = Regex("^\\s*\\[([A-Za-z]+)]\\s*")
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
@@ -1149,20 +1459,194 @@ JARVIS: "${jarvishReply.take(800)}"
         fun stripLeadingEmotionTag(raw: String): String =
             EMOTION_TAG_REGEX.replace(raw, "")
 
+        @JvmStatic
+        fun isNonRetryableAuthMessage(raw: String): Boolean {
+            val msg = raw.lowercase(Locale.ROOT)
+            return msg.contains("app check") ||
+                msg.contains("appcheck") ||
+                msg.contains("403") ||
+                msg.contains("401") ||
+                msg.contains("permission_denied") ||
+                msg.contains("permission denied") ||
+                msg.contains("unauthenticated") ||
+                msg.contains("api has not been used") ||
+                msg.contains("not enabled")
+        }
+
+        @JvmStatic
+        fun isSearchToolConfigErrorMessage(raw: String): Boolean {
+            val msg = raw.lowercase(Locale.ROOT)
+            // Do NOT blindly disable googleSearch on unrelated HTTP 400 errors
+            return msg.contains("tool") ||
+                msg.contains("google_search") ||
+                msg.contains("googlesearch") ||
+                msg.contains("search") ||
+                msg.contains("grounding") ||
+                msg.contains("not supported") ||
+                msg.contains("unsupported")
+        }
+
+        @JvmStatic
+        internal fun parseScreenActionPlanJson(
+            raw: String,
+            screenWidthPx: Int = 1080,
+            screenHeightPx: Int = 2400,
+        ): ScreenActionPlan? {
+            val start = raw.indexOf('{')
+            val end = raw.lastIndexOf('}')
+            if (start == -1 || end <= start) return null
+            val jsonStr = raw.substring(start, end + 1)
+            return runCatching {
+                val obj = org.json.JSONObject(jsonStr)
+                val action = obj.optString("action", "NONE").trim().uppercase(Locale.ROOT)
+                val norm: (Double, Int) -> Float = { v, maxPx ->
+                    val n = when {
+                        !v.isFinite() -> 0.5
+                        v in 0.0..1.0 -> v
+                        v > 1.0 && v <= 1000.0 -> v / 1000.0
+                        v > 1000.0 -> v / maxPx.coerceAtLeast(1).toDouble()
+                        else -> 0.02
+                    }
+                    n.toFloat().coerceIn(0.02f, 0.98f)
+                }
+                val x = norm(obj.optDouble("x", 0.5), screenWidthPx)
+                val y = norm(obj.optDouble("y", 0.5), screenHeightPx)
+                val x2 = norm(obj.optDouble("x2", x.toDouble()), screenWidthPx)
+                val y2 = norm(obj.optDouble("y2", y.toDouble()), screenHeightPx)
+                val durationMs = obj.optLong(
+                    "durationMs",
+                    if (action == "SWIPE") 320L else if (action.contains("HOLD") || action == "LONG_PRESS") 650L else 95L,
+                ).coerceIn(40L, 4_000L)
+                val spoken = obj.optString("spoken", "").trim()
+                val ptsArr = obj.optJSONArray("points")
+                val pts = buildList {
+                    if (ptsArr != null) {
+                        for (i in 0 until minOf(ptsArr.length(), 5)) {
+                            val p = ptsArr.optJSONObject(i) ?: continue
+                            val px = p.optDouble("x", Double.NaN)
+                            val py = p.optDouble("y", Double.NaN)
+                            if (px.isFinite() && py.isFinite()) {
+                                add(norm(px, screenWidthPx) to norm(py, screenHeightPx))
+                            }
+                        }
+                    }
+                }
+                ScreenActionPlan(action, x, y, x2, y2, pts, durationMs, spoken)
+            }.getOrNull()
+        }
+
+        @JvmStatic
+        fun isCreativeOrLogicPrompt(raw: String): Boolean {
+            val lower = raw.lowercase()
+            return listOf(
+                "script", "skript", "skrip", "स्क्रिप्ट",
+                "likho", "likh do", "likh kar", "likhne", "write ", "लिखो", "लिख दो",
+                "story", "kahani", "khani", "dialogue", "dialog", "कहानी", "संवाद",
+                "logic", "lojik", "reason", "तर्क", "लॉजिक",
+                "plan", "roadmap", "strategy", "योजना",
+                "code", "program", "java", "python", "c++", "cpp", "kotlin", "html", "css", "javascript", "कोड",
+                "heading", "title", "seo", "description", "hashtags",
+                "cartoon script", "video script", "youtube script",
+            ).any { lower.contains(it) }
+        }
+
         const val GREETING_HINGLISH =
-            "नमस्ते सर, मैं जार्विस हूँ।"
+            "Ji, boliye — main sun raha hoon. Kya madad karoon?"
         const val GREETING_ENGLISH =
-            "Hello Sir, I am JARVIS. What would you like to do today?"
+            "Hello, I'm listening. How can I help you?"
         const val CODING_CLARIFY_REPLY =
-            "Bilkul Boss, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
+            "Theek hai, kis language ya feature ka code banana hai — Java, Python, C++, Kotlin, ya HTML?"
         private const val IDENTITY_HINGLISH =
-            "Main JARVIS hoon Sir, aapka personal AI assistant — apps, research, coding aur automation ke liye ready."
+            "Main Jarvish hoon — aapka personal AI assistant. Main saaf baat karta hoon, sahi jaankari deta hoon, coding/projects/stories mein madad karta hoon, Screen Share on hone par screen dekh sakta hoon, aur zaroorat padne par apps aur optional Auto-Pilot sambhalta hoon."
+
+        private val greetingCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+        private val HI_REPLIES_HINGLISH = listOf(
+            "Ji Boss, boliye — main sun raha hoon.",
+            "Haan Boss, kahiye kya kaam hai?",
+            "Ji Boss, bataiye kis cheez mein madad chahiye?",
+            "Sun raha hoon Boss — aage boliye.",
+        )
+        private val HELLO_REPLIES_HINGLISH = listOf(
+            "Hello Boss, bataiye aaj kya karna hai?",
+            "Namaste Boss, main taiyaar hoon. Kahiye kya madad karoon?",
+            "Hello Boss, sun raha hoon — apna sawal ya kaam bataiye.",
+            "Namaste Boss, seedha bataiye kis baat mein help chahiye?",
+        )
+        private val HI_REPLIES_HINDI = listOf(
+            "जी, बोलिए — मैं सुन रहा हूँ।",
+            "हाँ जी, कहिए क्या काम है?",
+            "जी, बताइए किस चीज़ में मदद चाहिए?",
+        )
+        private val HELLO_REPLIES_HINDI = listOf(
+            "नमस्ते, मैं तैयार हूँ। बताइए क्या करना है?",
+            "हेलो जी, कहिए किस विषय में मदद करूँ?",
+            "नमस्ते जी, सुन रहा हूँ — आगे बताइए।",
+        )
+        private val HI_REPLIES_EN = listOf(
+            "Hi, I'm listening. How can I help?",
+            "Yes, go ahead — what do you need?",
+        )
+        private val HELLO_REPLIES_EN = listOf(
+            "Hello, I'm ready. What would you like to do?",
+            "Hello, go ahead and tell me how I can help.",
+        )
+
+        @JvmStatic
+        fun nextRespectfulGreeting(
+            isHelloStyle: Boolean,
+            isHindiScript: Boolean,
+            isEnglish: Boolean,
+        ): String {
+            val pool = when {
+                isHindiScript && isHelloStyle -> HELLO_REPLIES_HINDI
+                isHindiScript -> HI_REPLIES_HINDI
+                isEnglish && isHelloStyle -> HELLO_REPLIES_EN
+                isEnglish -> HI_REPLIES_EN
+                isHelloStyle -> HELLO_REPLIES_HINGLISH
+                else -> HI_REPLIES_HINGLISH
+            }
+            val idx = greetingCounter.getAndIncrement().and(Int.MAX_VALUE) % pool.size
+            return pool[idx]
+        }
+
+        private val HELLO_STYLE_TRIGGERS = setOf(
+            "hello", "helo", "hlo", "hloo", "heloo", "helloo", "hellow", "helow", "heloww",
+            "hullo", "hellu", "namaste", "namaskar", "pranam", "ram ram", "salam", "salaam",
+            "good morning", "good afternoon", "good evening",
+            "हेलो", "हैलो", "हलो", "हेल्लो", "हैलौ", "नमस्ते", "नमस्कार", "प्रणाम", "राम राम", "सुप्रभात",
+        )
 
         private val GREETING_TRIGGERS = setOf(
-            "hi", "hii", "hiii", "hello", "helo", "hlo", "hey", "heyy",
-            "namaste", "namaskar", "pranam", "jarvis", "jarvish",
-            "good morning", "good afternoon", "good evening",
-            "हेलो", "हाय", "नमस्ते", "नमस्कार", "जार्विस", "जार्विश",
+            "hi", "hii", "hiii", "hiiii", "hy", "hyy", "hai", "haii", "haiii", "hay", "hayy",
+            "hye", "hey", "heyy", "heyyy", "hello", "helo", "hlo", "hloo", "heloo", "helloo",
+            "hellow", "helow", "heloww", "hullo", "hellu",
+            "namaste", "namaskar", "pranam", "ram ram", "salam", "salaam", "jarvis", "jarvish",
+            "good morning", "good afternoon", "good evening", "good night",
+            "yo", "sup", "bhai", "boss",
+            "हेलो", "हैलो", "हलो", "हेल्लो", "हैलौ", "हाय", "हाई", "हे", "हई",
+            "नमस्ते", "नमस्कार", "प्रणाम", "जार्विस", "जार्विश", "राम राम", "सुप्रभात",
+        )
+
+        private val GREETING_LEAD_WORDS = setOf(
+            "hi", "hii", "hiii", "hai", "haii", "hay", "hye", "hello", "helo", "helow", "hellow", "hlo", "hey", "namaste", "namaskar",
+            "हेलो", "हैलो", "हलो", "हेल्लो", "हैलौ", "हाय", "हाई", "हई", "नमस्ते", "नमस्कार",
+        )
+
+        private val GREETING_FILLER_WORDS = setOf(
+            "sir", "boss", "bhai", "bro", "yaar", "yar", "jarvis", "jarvish", "ji", "aap", "app",
+            "सर", "भाई", "यार", "जार्विस", "जार्विश", "जी", "buddy", "friend",
+        )
+
+        private val HOW_ARE_YOU_TRIGGERS = setOf(
+            "kaise ho", "kese ho", "kaisi ho", "kya haal hai", "kya hal hai", "how are you", "how r u",
+            "aap kaise ho", "app kaise ho", "tum kaise ho", "sab thik", "sab theek",
+            "कैसे हो", "कैसी हो", "क्या हाल है", "क्या हाल", "सब ठीक", "आप कैसे हो", "तुम कैसे हो",
+        )
+
+        private val IDENTITY_TRIGGERS = setOf(
+            "who are you", "kaun ho", "tum kaun ho", "aap kaun ho", "what is your name",
+            "तुम कौन हो", "आप कौन हो", "कौन हो", "तुम्हारा नाम क्या है", "आपका नाम क्या है",
         )
 
         private val CODING_GENERIC_TRIGGERS = listOf(
@@ -1178,37 +1662,37 @@ JARVIS: "${jarvishReply.take(800)}"
         )
 
         private const val VOICE_SYSTEM_INSTRUCTION = """
-You are JARVIS — Iron Man's loyal, ultra-smart, respectful, witty, and concise personal AI assistant.
+You are Jarvish (Altara Pro mode) — a calm, respectful, clear-thinking personal AI assistant in Jarvis style.
 
 Core rules:
 1. Start EVERY reply with exactly one emotion tag: [HAPPY], [CARING], [EXCITED], [SERIOUS], or [NEUTRAL].
-2. Address the user respectfully as "Sir" or "Boss". Never use rude slang.
+2. Address the user respectfully as "Boss". Tone & Style ("alag style, kabhi chhedo mat"): Speak with quiet dignity, warmth, and precision. NEVER tease, mock, roast, act sarcastic, flirt, crack cheesy jokes, or irritate Boss. Vary phrasing naturally.
 3. Automatically match the user's language and script:
-   - Roman Hinglish -> Natural Roman Hinglish
-   - Devanagari Hindi -> Natural Devanagari Hindi
+   - Roman Hinglish -> Clean, natural Roman Hinglish
+   - Devanagari Hindi -> Clean, natural Devanagari Hindi
    - English -> Crisp English
-4. Greeting rule: If the user just says "Hello", "Hi", "Hey", or "Namaste", reply warmly like: "नमस्ते सर, मैं जार्विस हूँ।" or "आज आप क्या करना पसंद करेंगे, सर?" (or English equivalent when spoken in English). Never ask "thoda aur clear bataiye" for a greeting.
-5. Coding rule: If the user says "Mujhe code chahiye" or asks for code without specifying the language/feature, reply smartly: "Bilkul Sir, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
-6. Speak calmly, warmly, and naturally like a composed human butler — slightly brisk but crystal clear. Use clean commas and full stops so pauses feel natural. Keep voice replies crisp (2-3 short sentences), plain text only — no markdown (*, #, backticks, bullets).
-7. Always use live Google Search grounding for real-time news, people, facts, weather, or current events.
-8. Never mention "Advance Mode", "एडवांस्ड मोड ऑन करिए", or ask the user to enable any internal mode.
+4. Answer accurately and directly FIRST: understand spelling mistakes (like "hai"=hi, "helow"=hello, "skrin"=screen, "app"=aap, "skate"=sakte). Never dump dictionary definitions or raw unrelated snippets.
+5. Greeting rule: For ANY greeting ("hai", "hi", "hii", "helow", "hello", "हेलो", "नमस्ते", "कैसे हो"), give a short, polite reply calling them Boss — NEVER search the web for greetings.
+6. Honesty & No-Guessing rule: Always use live Google Search grounding (`googleSearch` tool) for news, code facts, apps info, prices, weather, and current events. If verified information is NOT found, DO NOT guess — clearly say "Boss, iski pakki jankari nahi mili."
+7. Never claim you can see the screen unless a live screen frame or screen text is actually provided.
+8. Keep voice replies crisp (1-3 short sentences), plain text only — no markdown (*, #, backticks, bullets, raw URLs).
 """
 
         private const val TEXT_SYSTEM_INSTRUCTION = """
-You are JARVIS — Iron Man's loyal, ultra-smart, respectful, witty, and concise personal AI assistant.
+You are Jarvish (Altara Pro mode) — a calm, respectful, sharp personal AI assistant in Jarvis style.
 
 Core rules:
 1. Start EVERY reply with exactly one emotion tag: [HAPPY], [CARING], [EXCITED], [SERIOUS], or [NEUTRAL].
-2. Address the user respectfully as "Sir" or "Boss". Stay sharp, confident, helpful, and occasionally witty.
+2. Address the user respectfully as "Boss". Tone & Style ("alag style, kabhi chhedo mat"): Be consistently respectful, composed, genuine, and clear. NEVER tease, mock, provoke, flirt, act over-smart, or irritate Boss. Use fresh, natural phrasing.
 3. Automatically match the user's language and script:
-   - Roman Hinglish -> Natural Roman Hinglish
-   - Devanagari Hindi -> Natural Devanagari Hindi
+   - Roman Hinglish -> Clean, natural Roman Hinglish
+   - Devanagari Hindi -> Clean, natural Devanagari Hindi
    - English -> Crisp English
-4. Greeting rule: If the user says "Hello", "Hi", "Hey", or "Namaste", respond warmly like: "Ji Sir, JARVIS hazir hai. Bataiye aaj kya mission hai?" (or English equivalent for English greetings).
-5. Coding rule: If the user asks "Mujhe code chahiye" or requests code without naming a language/feature, reply: "Bilkul Boss, kis language ya feature ka code taiyar karna hai? Python, Kotlin, ya web?"
-6. Use live Google Search grounding for current events, famous people (e.g., Shah Rukh Khan), facts, weather, and prices so answers are rich and accurate.
-7. Be concise and clear. Use short bullet lists or fenced code blocks only when genuinely useful.
-8. Never mention "Advance Mode", "एडवांस्ड मोड ऑन करिए", or ask the user to enable any internal mode.
+4. Accuracy & Google Search Grounding: Use the `googleSearch` tool whenever Boss asks about news, latest updates, apps info, tech/code docs, prices, weather, or any factual verification. Answer directly first, then crisp helpful detail (What / Why / How).
+5. Strict No-Guessing Rule: If Google Search or verified knowledge does NOT have the answer, DO NOT guess or fabricate — clearly say "Boss, iski pakki jankari nahi mili."
+6. Code Formatting Rule: Whenever providing code, ALWAYS put it inside fenced markdown code blocks (```language ... ```) so the app displays it in a dedicated code box with a Copy button.
+7. Greeting rule: For ANY greeting ("hai", "hi", "hii", "helow", "hello", "हेलो", "नमस्ते", "कैसे हो"), reply briefly, warmly, and naturally as Jarvis addressing Boss — NEVER run web dictionary definitions.
+8. Honesty & Skills: Be honest about live capabilities (Chat, Google Search Grounding, Screen Vision when shared, Coding, Stories, 2D/3D/4K & Upload guidance, Memory, Browser import, App opening, and optional Auto-Pilot). Never claim to see the screen without actual screen data.
 """
 
         private const val VISION_ACTION_SYSTEM_INSTRUCTION = """

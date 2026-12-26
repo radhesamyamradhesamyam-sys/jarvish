@@ -244,13 +244,28 @@ class JarvishTrainingEngine private constructor(context: Context) {
             }
         }
 
-        // Special smart composition for story/book/kahani requests
-        if (listOf("kahani", "khani", "story", "book", "panchatantra", "birbal", "betal").any { lower.contains(it) }) {
+        // Special smart composition for story/book/kahani/2D script requests
+        if (listOf(
+                "kahani", "khani", "story", "book", "panchatantra", "birbal", "betal",
+                "कहानी", "राघव", "माधव", "raghav", "madhav", "seekh", "सीख",
+                "बाबूजी", "साइकिल", "रोहन", "babuji", "cycle", "saikil", "rohan", "स्क्रिप्ट", "script",
+            ).any { lower.contains(it) }
+        ) {
             return@withContext buildString {
                 append("Story Books + Apna Logic:\n")
-                append(recalled.first().take(780))
+                append(recalled.first().take(2000))
                 append("\n\nOriginal Idea Formula: [Hero ki khaas adat] + [Bada challenge] + [Chatur twist] + [Naya lesson/comedy]. Agar ek specific topic doge to main nayi kahani aur 2D cartoon scenes likh dunga!")
             }
+        }
+
+        // Dedicated full recall for 2D skill apps & settings guide
+        if (listOf(
+                "tweencraft", "flipaclip", "opentoonz", "krita", "vn editor", "capcut",
+                "onion skin", "lip-sync", "lipsync", "bone rigging", "plastic tool",
+                "2d skill", "2d app", "2d setting", "स्किल ऐप्स", "बोन रिगिंग", "लिप-सिंक",
+            ).any { lower.contains(it) }
+        ) {
+            return@withContext recalled.first().take(2000)
         }
 
         recalled.joinToString("\n\n").take(950)
@@ -271,9 +286,18 @@ class JarvishTrainingEngine private constructor(context: Context) {
         listOf("upload", "youtube", "publish", "thumbnail", "heading", "seo").any { it in lower } -> "upload"
         listOf("setting", "graphics", "sensitivity", "battery", "dns", "developer").any { it in lower } -> "settings"
         listOf("pubg", "bgmi", "free fire", "rockstar", "gta", "game", "gem", "cod", "minecraft", "roblox").any { it in lower } -> "games"
-        listOf("2d", "3d", "4k", "human made", "stop motion", "edit", "capcut", "animation", "animesh", "cartoon", "flipaclip", "blender", "fps").any { it in lower } -> "animation"
+        listOf(
+            "2d", "3d", "4k", "human made", "stop motion", "edit", "capcut", "vn editor",
+            "animation", "animesh", "cartoon", "flipaclip", "tweencraft", "opentoonz", "krita",
+            "blender", "fps", "onion skin", "lip-sync", "bone rigging", "plastic tool",
+        ).any { it in lower } -> "animation"
         "project" in lower || "architecture" in lower || "logic" in lower || "lojic" in lower -> "project_logic"
-        listOf("kahani", "khani", "story", "book", "panchatantra", "birbal", "betal", "tenali").any { it in lower } -> "stories"
+        listOf(
+            "kahani", "khani", "story", "book", "panchatantra", "birbal", "betal", "tenali",
+            "कहानी", "राघव", "माधव", "raghav", "madhav", "शॉर्टकट", "shortcut", "मेहनत", "mehnat",
+            "धैर्य", "dhairya", "अभ्यास", "abhyas", "सीख", "seekh", "patience", "practice", "mastery",
+            "बाबूजी", "साइकिल", "रोहन", "babuji", "cycle", "saikil", "rohan", "स्क्रिप्ट",
+        ).any { it in lower } -> "stories"
         listOf("earth", "space", "duniya", "body", "science", "history", "india", "physics", "kyu", "kyon", "kitna").any { it in lower } -> "world"
         else -> "general"
     }

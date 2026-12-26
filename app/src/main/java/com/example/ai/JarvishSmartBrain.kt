@@ -1282,15 +1282,25 @@ class JarvishSmartBrain(
         val isRecents = lower == "recents" || lower == "recent apps" || lower == "open recents" ||
             lower == "recents kholo" || lower == "recent apps kholo"
         val isMultiTouch = lower == "multi touch" ||
+            lower == "multi-touch" ||
             lower == "multi touch tap" ||
+            lower == "multiple touch" ||
+            lower == "maltipal tach" ||
             lower == "touch chalao" ||
             lower == "run touch" ||
             lower == "run touch points" ||
             lower == "play touch points" ||
             lower == "two finger tap" ||
             lower == "2 finger tap" ||
+            lower == "2 ungli tap" ||
             lower == "3 finger tap" ||
-            lower == "three finger tap"
+            lower == "three finger tap" ||
+            lower == "3 ungli tap" ||
+            lower == "4 finger tap" ||
+            lower == "four finger tap" ||
+            lower == "5 finger tap" ||
+            lower == "five finger tap" ||
+            lower == "ek saath tap"
 
         // Touch Mapper overlay does not require Accessibility until Run is tapped
         if (isOpenTouchMapper) {
@@ -1419,9 +1429,16 @@ class JarvishSmartBrain(
                 if (ok) "Ji Sir, recent apps khol diye." else "Sir, recent apps nahi khul paye."
             }
             else -> {
+                val requestedCount = when {
+                    lower.contains("5 finger") || lower.contains("five finger") || lower.contains("5 ungli") -> 5
+                    lower.contains("4 finger") || lower.contains("four finger") || lower.contains("4 ungli") -> 4
+                    lower.contains("3 finger") || lower.contains("three finger") || lower.contains("3 ungli") -> 3
+                    lower.contains("2 finger") || lower.contains("two finger") || lower.contains("2 ungli") -> 2
+                    else -> null
+                }
                 val runResult = com.example.services.JarvishMultiTouchMapper
                     .getInstance(appContext)
-                    .executeSavedMultiTouch()
+                    .executeSavedMultiTouch(requestedFingerCount = requestedCount)
                 runResult.message
             }
         }

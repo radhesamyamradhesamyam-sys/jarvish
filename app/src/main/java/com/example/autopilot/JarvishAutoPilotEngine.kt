@@ -140,9 +140,6 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
         if (goal.isEmpty()) {
             return "Sir, pehle bataiye kaunsa kaam ya game Auto-Pilot par chalana hai."
         }
-        requestedSpeed?.let { setSpeed(it) }
-        speedMultiplier = JarvishServiceBridge.autoPilotSpeedMultiplier.value.coerceIn(1, 5)
-
         // Cancel any previous run cleanly
         loopJob?.cancel()
         paused = false
@@ -150,6 +147,17 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
         activeDomain = detectDomain(goal.lowercase(Locale.ROOT))
         activeTargetApp = extractTargetApp(goal.lowercase(Locale.ROOT), activeDomain)
         startTimeMs = System.currentTimeMillis()
+
+        if (requestedSpeed != null) {
+            setSpeed(requestedSpeed)
+        } else {
+            // Let the AI itself own execution speed (1x-5x) based on live task complexity & risk
+            JarvishServiceBridge.setAutoPilotAutoSpeed(true)
+            val initialAuto = initialSpeedForDomain(activeDomain)
+            speedMultiplier = initialAuto
+            JarvishServiceBridge.setAutoPilotSpeedMultiplier(initialAuto, manualOverride = false)
+            JarvishMultiTouchMapper.getInstance(appContext).setSpeedMultiplier(initialAuto)
+        }
 
         // Ensure floating orb + Auto-Pilot HUD pill show immediately over any app
         JarvishInstantOrbService.start(
@@ -160,18 +168,19 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
         )
         JarvishServiceBridge.setOperatingMode(JarvishServiceBridge.JarvishOperatingMode.AUTOPILOT)
 
+        val speedTag = if (JarvishServiceBridge.autoPilotAutoSpeed.value) "AI Auto ${speedMultiplier}x" else "${speedMultiplier}x"
         publishState(
             step = "Planning ${activeDomain.label}…",
             stepCount = 0,
-            lastAction = "Starting (${speedMultiplier}x)",
+            lastAction = "Starting ($speedTag)",
         )
 
         loopJob = scope.launch {
             runAutonomousLoop(goal, activeDomain, activeTargetApp)
         }
 
-        val appLabel = activeTargetApp ?: activeDomain.label.lowercase(Locale.ROOT)
-        return "Ji Sir, Auto-Pilot (${speedMultiplier}x) start! Ab phone chhoone ya bolne ki zarurat nahi — main $appLabel khol kar khud step-by-step aur multi-touch se kaam kar raha hoon. Floating pill se speed 1x–5x badal sakte hain ya Stop daba sakte hain."
+        val targetPhrase = activeTargetApp?.takeIf { it.isNotBlank() }?.let { "$it khol kar" } ?: "active screen par"
+        return "Ji Sir, Auto-Pilot start! Speed control mere paas hai ($speedTag — kaam ke hisab se main khud 1x–5x adjust karunga). Main $targetPhrase step-by-step aur multi-touch se kaam shuru kar raha hoon."
     }
 
     private suspend fun runAutonomousLoop(
@@ -226,8 +235,7 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
             if (liveService == null) {
                 val enabledInSettings = JarvishAccessibilityService.isEnabledInSettings(appContext)
                 if (!enabledInSettings) {
-                    JarvishAccessibilityService.promptPermissionIfMissing(appContext)
-                    stop("Accessibility ON kijiye phir Auto-Pilot dubara chalayein")
+                    stop("Auto-tap ke liye Accessibility optional hai (Settings se ON karein). Chat, voice aur Screen Share bina iske chalte hain.")
                     return
                 }
             }
@@ -239,9 +247,6 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
                 AutoPilotDomain.UPLOAD, AutoPilotDomain.VIDEO_EDIT, AutoPilotDomain.ANIMATION, AutoPilotDomain.CODING -> 160
                 else -> 120
             }
-            val dm = appContext.resources.displayMetrics
-            val screenW = dm.widthPixels.coerceAtLeast(1)
-            val screenH = dm.heightPixels.coerceAtLeast(1)
             var gameHudPhase = false
 
             while (scope.isActive && stepCount < maxSteps) {
@@ -265,6 +270,8 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
                     delay(450L)
                     continue
                 }
+
+                val (liveW, liveH) = service.currentRealScreenBounds()
 
                 // Request a fresh frame when Screen Share is active so Vision sees live games/canvases
                 val capturedNow = if (JarvishServiceBridge.isScreenSharing.value) {
@@ -315,8 +322,8 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
                         recentActions = recentActions.toList(),
                         stuckCount = stuckCount,
                         speedMultiplier = speedMultiplier,
-                        screenWidthPx = screenW,
-                        screenHeightPx = screenH,
+                        screenWidthPx = liveW.toInt().coerceAtLeast(1),
+                        screenHeightPx = liveH.toInt().coerceAtLeast(1),
                     )
                 } else {
                     null
@@ -347,21 +354,32 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
                     return
                 }
 
+                // AI-owned adaptive speed selection: adjusts 1x-5x automatically for precision vs turbo combat
+                if (JarvishServiceBridge.autoPilotAutoSpeed.value) {
+                    val chosenSpeed = chooseAdaptiveSpeed(domain, plan, stuckCount)
+                    if (chosenSpeed != speedMultiplier) {
+                        speedMultiplier = chosenSpeed
+                        JarvishServiceBridge.setAutoPilotSpeedMultiplier(chosenSpeed, manualOverride = false)
+                        JarvishMultiTouchMapper.getInstance(appContext).setSpeedMultiplier(chosenSpeed)
+                    }
+                }
+
+                val speedBadge = if (JarvishServiceBridge.autoPilotAutoSpeed.value) "AI ${speedMultiplier}x" else "${speedMultiplier}x"
                 JarvishInstantOrbService.liveModeState.value = "SPEAKING"
                 val stepLabel = plan.reason.ifBlank { formatActionLabel(plan) }
                 publishState(
                     step = stepLabel,
                     stepCount = ++stepCount,
-                    lastAction = "${plan.action} (${speedMultiplier}x)",
+                    lastAction = "${plan.action} ($speedBadge)",
                 )
                 JarvishServiceBridge.publishDeviceAction(
                     id = ACTION_ID,
-                    title = "Auto-Pilot ${speedMultiplier}x • ${domain.label}",
+                    title = "Auto-Pilot $speedBadge • ${domain.label}",
                     stage = "[$stepCount] $stepLabel",
                     progressPercent = ((stepCount * 100) / maxSteps.coerceAtLeast(1)).coerceIn(8, 96),
                 )
 
-                val ok = executePlan(service, plan, screenW.toFloat(), screenH.toFloat())
+                val ok = executePlan(service, plan, liveW, liveH)
                 // Learn from real outcome immediately (reinforces winning buttons/multi-touch combos, demotes stuck ones)
                 val actionSucceeded = ok && (stuckCount < 2)
                 appAtlas.recordOutcome(
@@ -808,19 +826,65 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
             addCategory(android.content.Intent.CATEGORY_LAUNCHER)
         }
         val apps = pm.queryIntentActivities(launchIntent, 0)
+        val ignoredGeneric = setOf("auto", "app", "apps", "home", "main", "screen", "search", "help", "file", "files", "data", "game", "play", "news", "talk", "chat", "call", "info")
         var bestLabel: String? = null
         var bestLen = 0
         for (ri in apps) {
             if (ri.activityInfo.packageName == appContext.packageName) continue
             val label = ri.loadLabel(pm).toString().trim()
             val lblLower = label.lowercase(Locale.ROOT)
-            if (lblLower.length >= 3 && lower.contains(lblLower) && lblLower.length > bestLen) {
+            if (lblLower.length < 4 || lblLower in ignoredGeneric) continue
+            val matchedWord = Regex("\\b${Regex.escape(lblLower)}\\b").containsMatchIn(lower)
+            if (matchedWord && lblLower.length > bestLen) {
                 bestLabel = label
                 bestLen = lblLower.length
             }
         }
         bestLabel
     }.getOrNull()
+
+    private fun initialSpeedForDomain(domain: AutoPilotDomain): Int = when (domain) {
+        AutoPilotDomain.GAME -> 4
+        AutoPilotDomain.ANIMATION, AutoPilotDomain.VIDEO_EDIT -> 3
+        AutoPilotDomain.UPLOAD, AutoPilotDomain.SETTINGS -> 1
+        AutoPilotDomain.CODING, AutoPilotDomain.GENERAL -> 2
+    }
+
+    /**
+     * AI-owned adaptive speed selector (1x-5x).
+     * Precision work & recovery drop to 1x; normal navigation runs 2x; editing/scroll runs 3x;
+     * drawing & combat taps run 4x; simultaneous multi-touch gaming combos jump to 5x.
+     */
+    private fun chooseAdaptiveSpeed(
+        domain: AutoPilotDomain,
+        plan: AutoPilotActionPlan,
+        stuckCount: Int,
+    ): Int {
+        if (stuckCount >= 2) return 1
+        if (plan.action == "TYPE_TEXT" || domain == AutoPilotDomain.UPLOAD || domain == AutoPilotDomain.SETTINGS) {
+            return if (plan.action == "SCROLL_DOWN" || plan.action == "SCROLL_UP") 2 else 1
+        }
+        if (domain == AutoPilotDomain.GAME) {
+            return when (plan.action) {
+                "COMBO_SWIPE_TAP", "MULTI_TAP", "MULTI_HOLD" -> 5
+                "TAP", "SWIPE" -> 4
+                "WAIT" -> 2
+                else -> 3
+            }
+        }
+        if (domain == AutoPilotDomain.ANIMATION || domain == AutoPilotDomain.VIDEO_EDIT) {
+            return when (plan.action) {
+                "DRAW_PATH" -> 4
+                "SCROLL_DOWN", "SCROLL_UP", "SWIPE", "PINCH_IN", "PINCH_OUT" -> 3
+                else -> 2
+            }
+        }
+        return when (plan.action) {
+            "SCROLL_DOWN", "SCROLL_UP" -> 3
+            "CLICK_TEXT", "BACK", "HOME", "WAIT" -> 2
+            else -> 2
+        }
+    }
 
     private fun buildStarterScript(domain: AutoPilotDomain, goal: String): String? = when (domain) {
         AutoPilotDomain.CODING -> "// Jarvish Auto-Pilot Code\n// Goal: $goal\nfun main() {\n    println(\"Ready!\")\n}"
@@ -893,6 +957,34 @@ class JarvishAutoPilotEngine private constructor(context: Context) {
                 "free fire khel", "bgmi khel", "pubg khel", "gta khel", "rockstar khel",
                 "gem khel", "game khel", "self improv", "bina chhue", "na chu",
             ).any { lower.contains(it) }
+        }
+
+        /**
+         * Distinguishes real hands-free goals ("Free Fire khelo", "YouTube par upload karo")
+         * from conversational questions ("kya aapko skrin dikha", "हेलो", "kaise ho", "what is Java").
+         * Questions MUST be answered by the Intelligence AI Brain even when Auto-Pilot tab is selected!
+         */
+        fun isActionableGoal(raw: String): Boolean {
+            val lower = raw.trim().lowercase(Locale.ROOT)
+            if (lower.isEmpty()) return false
+            if (isExplicitAutoPilotTrigger(lower)) return true
+            // Questions / greetings / screen checks / status requests are NEVER Auto-Pilot goals
+            val questionStarts = listOf(
+                "kya ", "क्या ", "kaun ", "कौन ", "kaise ", "kese ", "कैसे ", "kyu ", "kyun ", "kyon ", "क्यों ",
+                "kab ", "कब ", "kaha ", "kahan ", "कहाँ ", "kitna ", "kitne ", "kitni ", "कितना ",
+                "what ", "who ", "why ", "how ", "when ", "where ", "can you ", "do you ", "is ", "are ",
+                "hello", "helo", "hlo", "hi", "hey", "namaste", "हेलो", "हैलो", "हाय", "नमस्ते",
+            )
+            if (lower.endsWith("?") || questionStarts.any { lower.startsWith(it) }) return false
+            if (listOf("dikha", "dikh raha", "dikh rahi", "skrin", "screen par kya", "batao", "bataiye", "explain", "samjhao", "status").any { lower.contains(it) } &&
+                !listOf("khel", "upload", "edit", "draw", "code", "banao", "setup", "install").any { lower.contains(it) }
+            ) {
+                return false
+            }
+            // Must contain a genuine task/app verb or domain target
+            return (GAME_KEYWORDS + UPLOAD_KEYWORDS + SETTINGS_KEYWORDS + ANIMATION_KEYWORDS + VIDEO_KEYWORDS + CODING_KEYWORDS)
+                .any { lower.contains(it) } ||
+                listOf("kholo", "open ", "start ", "run ", "chala", "banao", "karo", "upload", "edit").any { lower.contains(it) }
         }
     }
 }

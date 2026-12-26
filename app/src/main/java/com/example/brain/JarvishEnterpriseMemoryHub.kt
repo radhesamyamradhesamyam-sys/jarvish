@@ -80,6 +80,7 @@ class JarvishEnterpriseMemoryHub(
         userQuery: String,
         isVoiceMode: Boolean = false,
         preferHindi: Boolean = true,
+        extraContext: String = "",
         onPartialChunk: ((JarvishResponseChunk) -> Unit)? = null,
     ): GeminiResult = withContext(Dispatchers.IO) {
         val cleanedQuery = userQuery.trim()
@@ -110,6 +111,10 @@ class JarvishEnterpriseMemoryHub(
             if (history.isNotBlank()) {
                 append("\n\n[RECENT CONVERSATION CONTEXT]:\n")
                 append(history)
+            }
+            if (extraContext.isNotBlank()) {
+                append("\n\n[EXTRA LIVE CONTEXT]:\n")
+                append(extraContext.trim())
             }
             append("\n\n[BOSS CURRENT QUESTION]:\n")
             append(cleanedQuery)

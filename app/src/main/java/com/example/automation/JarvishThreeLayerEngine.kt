@@ -531,22 +531,26 @@ class JarvishThreeLayerEngine(
 
         fun shouldHandlePrompt(lower: String): Boolean {
             if (lower.length < 3) return false
+            // Writing scripts, stories, code, or explaining logic belongs to Gemini AI — NOT a 3-line stub!
+            val isWritingOnly = listOf("likho", "likh do", "likh kar", "likhne", "write ", "samjhao", "explain", "logic", "lojik", "kahani", "story")
+                .any { lower.contains(it) } &&
+                !listOf("3 layer", "3 leyar", "three layer", "screen par", "scrin par", "type karo", "taip karo", "app khol", "bahar nikal").any { lower.contains(it) }
+            if (isWritingOnly) return false
+
             val explicitTriggers = listOf(
                 "3 layer", "3 leyar", "three layer", "layer plan",
-                "script chala", "script ke", "skrip ke",
+                "script chala",
                 "open screen", "khula screen", "screen par", "scrin par",
-                "hay spid", "high speed", "step by step",
+                "hay spid", "high speed",
                 "app se bahar", "bahar nikal", "bahar nikl",
-                "kartune bnana", "cartoon banana", "2d cartoon", "kartun bana",
-                "animation bana", "animesh bana", "folder bana", "foldar bana",
-                "project bana", "naya project", "new project",
+                "folder bana", "foldar bana",
             )
             if (explicitTriggers.any { lower.contains(it) }) return true
 
-            val hasMultiStepIntent = (lower.contains("khol") || lower.contains("open") || lower.contains("banao") || lower.contains("bnana")) &&
+            val hasMultiStepIntent = (lower.contains("khol") || lower.contains("open")) &&
                 (lower.contains("setting") || lower.contains("profile") || lower.contains("wifi") ||
-                    lower.contains("bluetooth") || lower.contains("folder") || lower.contains("code") ||
-                    lower.contains("script") || lower.contains("type") || lower.contains("taip") ||
+                    lower.contains("bluetooth") || lower.contains("folder") ||
+                    lower.contains("type") || lower.contains("taip") ||
                     lower.contains("slide") || lower.contains("slaid"))
             return hasMultiStepIntent && (lower.contains("aur") || lower.contains("ur ") || lower.contains("phir") || lower.contains("then") || lower.contains("and "))
         }

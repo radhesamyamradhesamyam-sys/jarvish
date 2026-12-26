@@ -237,6 +237,11 @@
     <string name="code_card_save">Save</string>
     <string name="code_card_saved">Saved</string>
     <string name="code_card_default_lang">CODE</string>
+    <string name="sources_header">Sources</string>
+    <string name="cd_open_source_link">Open source link</string>
+    <string name="mind_trace_header">Soch &amp; Research</string>
+    <string name="cd_expand_thought">Expand thinking steps</string>
+    <string name="cd_collapse_thought">Collapse thinking steps</string>
     <string name="contacts_permission_denied">Contacts permission is needed to call or message by name.</string>
 
     <!-- Notification Reader & Quick Reply -->

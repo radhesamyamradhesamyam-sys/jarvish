@@ -56,6 +56,7 @@ class JarvishVoiceLoopController(
     private var pendingRecreateRunnable: Runnable? = null
     private var allowBargeInForCurrentTurn = false
     private var bargeInInProgress = false
+    private var isTurnSpeakingActive = false
 
     private val restartListeningRunnable = Runnable {
         if (!isDestroyed && !yieldedToAnotherOwner && isLoopActive && !isMuted && !tts.isSpeaking()) {
@@ -85,7 +86,14 @@ class JarvishVoiceLoopController(
 
                 override fun onSpeechDone(utteranceId: String) {
                     if (isDestroyed) return
-                    if (isIgnoredInternalUtterance(utteranceId)) return
+                    if (isIgnoredInternalUtterance(utteranceId)) {
+                        // Keep barge-in monitor armed during tiny gaps between streamed sentences!
+                        if (isTurnSpeakingActive && !bargeInInProgress) {
+                            startBargeInMonitorIfEligible(assumeSpeaking = true)
+                        }
+                        return
+                    }
+                    isTurnSpeakingActive = false
                     callManager.stopBargeInMonitor()
                     if (bargeInInProgress) {
                         // Already transitioning immediately into SpeechRecognizer from live barge-in
@@ -108,6 +116,7 @@ class JarvishVoiceLoopController(
                 override fun onSpeechError(utteranceId: String) {
                     if (isDestroyed) return
                     if (isIgnoredInternalUtterance(utteranceId)) return
+                    isTurnSpeakingActive = false
                     callManager.stopBargeInMonitor()
                     if (bargeInInProgress) {
                         bargeInInProgress = false
@@ -236,6 +245,22 @@ class JarvishVoiceLoopController(
     }
 
     /**
+     * Marks an AI response turn as active (thinking or streaming sentences) so real-time
+     * barge-in stops the turn immediately even during inter-sentence gaps.
+     */
+    fun notifyTurnThinkingOrSpeaking() {
+        if (isDestroyed || yieldedToAnotherOwner || isMuted) return
+        if (!autoListenLoopEnabled && !isLoopActive) return
+        isTurnSpeakingActive = true
+        allowBargeInForCurrentTurn = true
+        startBargeInMonitorIfEligible(assumeSpeaking = true)
+    }
+
+    fun clearTurnActive() {
+        isTurnSpeakingActive = false
+    }
+
+    /**
      * Instant barge-in: if JARVISH is speaking (TTS or soundboard MP3), stop immediately
      * and open the microphone with zero popup dialog.
      */
@@ -243,11 +268,12 @@ class JarvishVoiceLoopController(
         if (isDestroyed) return
         yieldedToAnotherOwner = false
         allowBargeInForCurrentTurn = true
+        isTurnSpeakingActive = false
         bargeInInProgress = false
         consecutiveSilentRetries = 0
         consecutiveBusyRetries = 0
         mainHandler.removeCallbacks(restartListeningRunnable)
-        callManager.stopBargeInMonitor(waitForReleaseMs = 160L)
+        callManager.stopBargeInMonitor(waitForReleaseMs = 130L)
         tts.interruptImmediately()
         tts.setVoiceCallMode(true)
         callManager.enterCallMode(
@@ -316,6 +342,7 @@ class JarvishVoiceLoopController(
         isLoopActive = false
         isSingleDictationMode = false
         allowBargeInForCurrentTurn = false
+        isTurnSpeakingActive = false
         bargeInInProgress = false
         yieldedToAnotherOwner = false
         consecutiveSilentRetries = 0
@@ -361,11 +388,11 @@ class JarvishVoiceLoopController(
         if (isDestroyed || yieldedToAnotherOwner || isMuted) return
         if (!autoListenLoopEnabled) return
         if (!isLoopActive && !allowBargeInForCurrentTurn) return
-        if (!assumeSpeaking && !tts.isSpeaking()) return
+        if (!assumeSpeaking && !tts.isSpeaking() && !isTurnSpeakingActive) return
 
         callManager.startBargeInMonitor(
             onAmplitudeChanged = { boosted ->
-                if (!isDestroyed && !isMuted && tts.isSpeaking()) {
+                if (!isDestroyed && !isMuted && (tts.isSpeaking() || isTurnSpeakingActive)) {
                     val current = com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue
                     if (boosted > current) {
                         com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = boosted
@@ -375,9 +402,12 @@ class JarvishVoiceLoopController(
                 }
             },
             onSpeechInterrupt = {
-                if (isDestroyed || yieldedToAnotherOwner || isMuted || !tts.isSpeaking()) return@startBargeInMonitor
-                Log.i(TAG, "User voice interrupted Jarvish mid-speech — switching straight to mic!")
+                if (isDestroyed || yieldedToAnotherOwner || isMuted || (!tts.isSpeaking() && !isTurnSpeakingActive)) {
+                    return@startBargeInMonitor
+                }
+                Log.i(TAG, "User voice interrupted Jarvish mid-conversation — stopping and listening!")
                 bargeInInProgress = true
+                isTurnSpeakingActive = false
                 isLoopActive = true
                 isSingleDictationMode = false
                 allowBargeInForCurrentTurn = true
@@ -404,7 +434,8 @@ class JarvishVoiceLoopController(
             return
         }
         // Strictly ensure AudioRecord barge-in monitor has released the mic HAL first
-        callManager.stopBargeInMonitor(waitForReleaseMs = 160L)
+        callManager.stopBargeInMonitor(waitForReleaseMs = 130L)
+        isTurnSpeakingActive = false
         bargeInInProgress = false
         cancelPendingRecreate()
 
@@ -614,8 +645,8 @@ class JarvishVoiceLoopController(
 
     companion object {
         private const val TAG = "JarvishVoiceLoop"
-        const val AUTO_RESTART_DELAY_MS = 300L
-        private const val BARGE_IN_HANDOFF_MS = 90L
-        private const val RECREATE_COOLDOWN_MS = 120L
+        const val AUTO_RESTART_DELAY_MS = 220L
+        private const val BARGE_IN_HANDOFF_MS = 55L
+        private const val RECREATE_COOLDOWN_MS = 85L
     }
 }

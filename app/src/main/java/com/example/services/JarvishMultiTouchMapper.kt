@@ -85,6 +85,12 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
 
     private var loopIntervalMs: Long = DEFAULT_LOOP_INTERVAL_MS
 
+    private val restoreMarkersRunnable = Runnable {
+        if (!isLoopRunning && !JarvishServiceBridge.overlayPassThrough.value) {
+            applyMarkersPassThrough(false)
+        }
+    }
+
     private val repeatRunnable = object : Runnable {
         override fun run() {
             if (!isLoopRunning) return
@@ -110,12 +116,11 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
      */
     fun showMapper(): Boolean {
         if (!canShowOverlay()) {
-            UshaSystemPermissions.openOverlaySettings(appContext)
             mainHandler.post {
                 Toast.makeText(
                     appContext,
-                    "Sir, Touch Mapper ke liye Display Over Other Apps permission on kijiye.",
-                    Toast.LENGTH_LONG,
+                    "Touch Mapper ke liye Overlay optional hai (Settings se kabhi bhi ON karein).",
+                    Toast.LENGTH_SHORT,
                 ).show()
             }
             return false
@@ -226,7 +231,7 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         passThroughJob?.cancel()
         passThroughJob = mapperScope.launch {
             JarvishServiceBridge.overlayPassThrough.collectLatest { passThrough ->
-                applyMarkersPassThrough(passThrough)
+                applyMarkersPassThrough(passThrough || isLoopRunning)
             }
         }
     }
@@ -319,8 +324,9 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
                         lp.y = (initY + (event.rawY - touchY).toInt())
                             .coerceIn(0, (h - markerSizePx).coerceAtLeast(0))
                         synchronized(markerRatios) {
-                            if (markerIdx in markerRatios.indices) {
-                                markerRatios[markerIdx] =
+                            val liveIdx = markerViews.indexOf(marker)
+                            if (liveIdx in markerRatios.indices) {
+                                markerRatios[liveIdx] =
                                     ((lp.x + half) / w.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f) to
                                         ((lp.y + half) / h.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                             }
@@ -409,7 +415,10 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
      * Executes simultaneous taps across all active/saved marker coordinates using
      * JarvishAccessibilityService. Falls back to a safe 2-point center tap if none saved yet.
      */
-    fun executeSavedMultiTouch(durationMs: Long = DEFAULT_TAP_DURATION_MS): MultiTouchRunResult {
+    fun executeSavedMultiTouch(
+        durationMs: Long = DEFAULT_TAP_DURATION_MS,
+        requestedFingerCount: Int? = null,
+    ): MultiTouchRunResult {
         val service = JarvishAccessibilityService.instance
         if (service == null) {
             val enabledInSettings = JarvishAccessibilityService.isEnabledInSettings(appContext)
@@ -429,7 +438,8 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
 
         val halfPx = dp(MARKER_SIZE_DP) / 2
-        val coords: Array<FloatArray> = resolveTargetCoordinates(halfPx)
+        val (coords, usedSaved) = resolveTargetCoordinates(halfPx, requestedFingerCount)
+        mainHandler.removeCallbacks(restoreMarkersRunnable)
         // Immediately make markers touch-transparent BEFORE dispatch so the app underneath receives every tap
         if (Looper.myLooper() == Looper.getMainLooper()) {
             applyMarkersPassThrough(true)
@@ -438,21 +448,27 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         }
         val ok = service.performMultiTouch(coords, durationMs)
         if (!ok) {
-            mainHandler.post { applyMarkersPassThrough(false) }
-        } else {
-            mainHandler.postDelayed({ applyMarkersPassThrough(false) }, durationMs.coerceAtLeast(60L) + 180L)
+            if (!isLoopRunning) {
+                mainHandler.post { applyMarkersPassThrough(false) }
+            }
+        } else if (!isLoopRunning) {
+            mainHandler.postDelayed(restoreMarkersRunnable, durationMs.coerceAtLeast(60L) + 220L)
         }
         return if (ok) {
             MultiTouchRunResult(
                 executed = true,
                 pointCount = coords.size,
-                message = "Ji Sir, ${coords.size} saved points par ek saath multi-touch kar diya.",
+                message = if (usedSaved) {
+                    "Ji, ${coords.size} saved points par ek saath multi-touch kar diya."
+                } else {
+                    "Ji, ${coords.size}-finger simultaneous multi-touch kar diya."
+                },
             )
         } else {
             MultiTouchRunResult(
                 executed = false,
                 pointCount = coords.size,
-                message = "Sir, multi-touch gesture dispatch nahi ho paya.",
+                message = "Multi-touch gesture abhi dispatch nahi ho paya, dubara try karein.",
             )
         }
     }
@@ -462,7 +478,15 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
      */
     fun startRepeatLoop(intervalMs: Long = DEFAULT_LOOP_INTERVAL_MS): Boolean {
         if (JarvishAccessibilityService.instance == null) {
-            JarvishAccessibilityService.promptPermissionIfMissing(appContext)
+            if (!JarvishAccessibilityService.isEnabledInSettings(appContext)) {
+                mainHandler.post {
+                    Toast.makeText(
+                        appContext,
+                        "Auto-tap ke liye Accessibility optional hai (Settings se ON karein)",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
             return false
         }
         if (isLoopRunning) return true
@@ -487,8 +511,10 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
     fun stopRepeatLoop(showToast: Boolean = true): Boolean {
         val wasRunning = isLoopRunning
         isLoopRunning = false
+        mainHandler.removeCallbacks(restoreMarkersRunnable)
         loopHandler.removeCallbacks(repeatRunnable)
         mainHandler.post {
+            applyMarkersPassThrough(false)
             updateLoopButtonUi()
             if (showToast && wasRunning) {
                 Toast.makeText(
@@ -522,12 +548,16 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
         hideMapper()
     }
 
-    private fun resolveTargetCoordinates(halfPx: Int): Array<FloatArray> {
+    private fun resolveTargetCoordinates(
+        halfPx: Int,
+        requestedFingerCount: Int? = null,
+    ): Pair<Array<FloatArray>, Boolean> {
+        val wantedCount = requestedFingerCount?.coerceIn(2, MAX_POINTS)
         val liveSnapshot = synchronized(markerParams) {
             markerParams.map { lp -> floatArrayOf((lp.x + halfPx).toFloat(), (lp.y + halfPx).toFloat()) }
         }
-        if (liveSnapshot.isNotEmpty()) {
-            return liveSnapshot.toTypedArray()
+        if (liveSnapshot.isNotEmpty() && (wantedCount == null || liveSnapshot.size == wantedCount)) {
+            return liveSnapshot.toTypedArray() to true
         }
 
         val (w, h) = currentScreenBounds()
@@ -551,16 +581,38 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
             }
         }.getOrNull()
 
-        if (saved != null && saved.isNotEmpty()) {
-            return saved
+        if (saved != null && saved.isNotEmpty() && (wantedCount == null || saved.size == wantedCount)) {
+            return saved to true
         }
 
-        // Sensible default 2-finger horizontal center tap when no points are saved yet
+        // Clean spaced multi-finger layout matching requested count (2..5)
+        val count = wantedCount ?: 2
         val cy = h * 0.5f
-        return arrayOf(
-            floatArrayOf(w * 0.33f, cy),
-            floatArrayOf(w * 0.67f, cy),
-        )
+        val points = when (count) {
+            2 -> arrayOf(
+                floatArrayOf(w * 0.33f, cy),
+                floatArrayOf(w * 0.67f, cy),
+            )
+            3 -> arrayOf(
+                floatArrayOf(w * 0.24f, h * 0.56f),
+                floatArrayOf(w * 0.50f, h * 0.44f),
+                floatArrayOf(w * 0.76f, h * 0.56f),
+            )
+            4 -> arrayOf(
+                floatArrayOf(w * 0.24f, h * 0.38f),
+                floatArrayOf(w * 0.76f, h * 0.38f),
+                floatArrayOf(w * 0.24f, h * 0.64f),
+                floatArrayOf(w * 0.76f, h * 0.64f),
+            )
+            else -> arrayOf(
+                floatArrayOf(w * 0.22f, h * 0.36f),
+                floatArrayOf(w * 0.78f, h * 0.36f),
+                floatArrayOf(w * 0.50f, h * 0.50f),
+                floatArrayOf(w * 0.22f, h * 0.68f),
+                floatArrayOf(w * 0.78f, h * 0.68f),
+            )
+        }
+        return points to false
     }
 
     private fun repositionOverlaysForCurrentBounds() {
@@ -654,10 +706,10 @@ class JarvishMultiTouchMapper private constructor(context: Context) {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dm = appContext.resources.displayMetrics
+                    val (_, h) = currentScreenBounds()
                     lp.x = initX + (event.rawX - touchX).toInt()
                     lp.y = (initY + (event.rawY - touchY).toInt())
-                        .coerceIn(dp(16), (dm.heightPixels - dp(80)).coerceAtLeast(dp(16)))
+                        .coerceIn(dp(16), (h - dp(80)).coerceAtLeast(dp(16)))
                     runCatching { windowManager.updateViewLayout(strip, lp) }
                     true
                 }

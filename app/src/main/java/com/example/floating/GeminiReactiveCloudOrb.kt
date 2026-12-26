@@ -56,6 +56,8 @@ fun GeminiReactiveCloudOrb(
     onTap: (() -> Unit)? = null,
     onDoubleTap: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null,
+    onDragStart: (() -> Unit)? = null,
+    onDragEnd: (() -> Unit)? = null,
     onDrag: ((Float, Float) -> Unit)? = null,
 ) {
     val targetLevel = when {
@@ -147,7 +149,11 @@ fun GeminiReactiveCloudOrb(
     if (enableGestures) {
         if (onDrag != null) {
             gestureModifier = gestureModifier.pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
+                detectDragGestures(
+                    onDragStart = { onDragStart?.invoke() },
+                    onDragEnd = { onDragEnd?.invoke() },
+                    onDragCancel = { onDragEnd?.invoke() },
+                ) { change, dragAmount ->
                     change.consume()
                     onDrag(dragAmount.x, dragAmount.y)
                 }

@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var jarvishTts: JarvishTextToSpeech
     private lateinit var emotionalVoice: JarvishEmotionalVoice
     private lateinit var liveCoordinator: JarvishLiveCoordinator
+    private val liveTurnGen = java.util.concurrent.atomic.AtomicLong(0L)
     private lateinit var voiceLoopController: JarvishVoiceLoopController
     private val crashAndWakeGuard: JarvishCrashAndWakeGuard by lazy {
         (application as JarvishApp).crashAndWakeGuard
@@ -258,7 +259,8 @@ class MainActivity : ComponentActivity() {
                 }
 
                 override fun onVoiceBargeIn() {
-                    // Cancel any remaining streamed TTS chunks so Jarvish doesn't talk back over the user
+                    // Cancel any in-flight AI reply & streamed TTS chunks so Jarvish immediately stops and listens
+                    liveTurnGen.incrementAndGet()
                     liveCoordinator.cancel()
                     chatViewModel.setSpeakingMessageId(null)
                     JarvishServiceBridge.setVoiceActive(true)
@@ -310,96 +312,39 @@ class MainActivity : ComponentActivity() {
                 }
             }
             JarvishTheme(isHudDarkMode = isDarkHud) {
-                val onboardingPrefs = remember {
-                    getSharedPreferences("jarvish_onboarding_prefs", Context.MODE_PRIVATE)
-                }
-                var showAccessibilityPrompt by remember {
-                    val alreadyShown = onboardingPrefs.getBoolean("accessibility_prompt_shown", false)
-                    val enabled = UshaSystemPermissions.isAccessibilityEnabled(
-                        this@MainActivity,
-                        com.example.services.JarvishAccessibilityService::class.java,
-                    )
-                    mutableStateOf(!alreadyShown && !enabled)
-                }
-
                 JarvishRootScreen(
                     viewModel = chatViewModel,
                     jarvishTts = jarvishTts,
                     voiceLoopController = voiceLoopController,
                     onLivePromptSubmit = ::submitLivePrompt,
                 )
-
-                if (showAccessibilityPrompt) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = {
-                            onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
-                            showAccessibilityPrompt = false
-                        },
-                        containerColor = Color.White,
-                        titleContentColor = Color(0xFF111111),
-                        textContentColor = Color(0xFF444444),
-                        title = {
-                            androidx.compose.material3.Text(
-                                text = "Enable Accessibility",
-                                color = Color(0xFF111111),
-                            )
-                        },
-                        text = {
-                            androidx.compose.material3.Text(
-                                text = "Android does not allow apps to auto-enable Accessibility on install. Turn on Jarvish once in Accessibility Settings so it can tap, slide, and type live on screen.",
-                                color = Color(0xFF444444),
-                            )
-                        },
-                        confirmButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
-                                    showAccessibilityPrompt = false
-                                    UshaSystemPermissions.openAccessibilitySettings(this@MainActivity)
-                                },
-                                modifier = Modifier.testTag("accessibility_setup_open_button"),
-                            ) {
-                                androidx.compose.material3.Text(
-                                    text = "Open Settings",
-                                    color = Color(0xFF111111),
-                                )
-                            }
-                        },
-                        dismissButton = {
-                            androidx.compose.material3.TextButton(
-                                onClick = {
-                                    onboardingPrefs.edit().putBoolean("accessibility_prompt_shown", true).apply()
-                                    showAccessibilityPrompt = false
-                                },
-                                modifier = Modifier.testTag("accessibility_setup_later_button"),
-                            ) {
-                                androidx.compose.material3.Text(
-                                    text = "Not now",
-                                    color = Color(0xFF666666),
-                                )
-                            }
-                        },
-                    )
-                }
             }
         }
     }
 
     private fun submitLivePrompt(text: String) {
+        val myTurn = liveTurnGen.incrementAndGet()
         chatViewModel.setVoiceListening(false)
         // Automatic dual mode: speaking via Mic or Live mode = spoken voice reply only
         jarvishTts.setSpeakerEnabled(true)
         val localeTag = chatViewModel.uiState.value.voiceLanguage.localeTag
         liveCoordinator.beginStreamTurn(localeTag)
+        // Arm duplex barge-in even while AI is thinking/streaming so speaking stops Jarvish instantly
+        voiceLoopController.notifyTurnThinkingOrSpeaking()
         chatViewModel.handleSpokenQuery(
             transcript = text,
             defaultTitle = getString(R.string.drawer_default_chat_title),
             onPartialStreamChunk = { partialText, emotion ->
-                runOnUiThread {
-                    liveCoordinator.onStreamChunk(partialText, emotion)
+                if (liveTurnGen.get() == myTurn) {
+                    runOnUiThread {
+                        if (liveTurnGen.get() == myTurn) {
+                            liveCoordinator.onStreamChunk(partialText, emotion)
+                        }
+                    }
                 }
             },
         ) { result, msgId ->
+            if (liveTurnGen.get() != myTurn) return@handleSpokenQuery
             chatViewModel.setCurrentEmotion(result.emotion)
             chatViewModel.setSpeakingMessageId(msgId)
             when {
@@ -439,7 +384,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleOverlayIntent(intent: Intent?) {
-        val action = intent?.getStringExtra(JarvishFloatingOverlayService.EXTRA_OVERLAY_ACTION) ?: return
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+            val sharedSubject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+            intent.action = null
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(Intent.EXTRA_SUBJECT)
+            val combined = listOf(sharedSubject, sharedText).filter { it.isNotBlank() }.joinToString("\n")
+            if (combined.isNotBlank()) {
+                android.widget.Toast.makeText(
+                    this,
+                    "Jarvish web data memory mein save kar raha hai…",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+                lifecycleScope.launch {
+                    val res = com.example.training.JarvishWebHarvester
+                        .getInstance(applicationContext)
+                        .ingestSharedText(combined)
+                    chatViewModel.showMessage(res.summary)
+                    android.widget.Toast.makeText(
+                        this@MainActivity,
+                        if (res.chunksAdded > 0) "Jarvish saved +${res.chunksAdded} chunks!" else "Link check done.",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                }
+            }
+            return
+        }
+        val action = intent.getStringExtra(JarvishFloatingOverlayService.EXTRA_OVERLAY_ACTION) ?: return
         intent.removeExtra(JarvishFloatingOverlayService.EXTRA_OVERLAY_ACTION)
         JarvishServiceBridge.requestOverlayAction(action)
     }
@@ -614,20 +587,10 @@ private fun JarvishRootScreen(
         }
     }
 
-    val initialRuntimePermissionsLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { _ ->
-        viewModel.refreshPermissionsAsync(context)
-    }
-
-    // Pre-load permissions asynchronously and request standard runtime permissions ONCE in a single popup
+    // Gemini-style frictionless startup: zero upfront permission popups on launch.
+    // Mic/Camera are requested only when the user taps Mic/Live/Camera; Photo & File pickers are zero-permission.
     LaunchedEffect(Unit) {
         viewModel.refreshPermissionsAsync(context)
-        val missingRuntime = JarvishPermissionChain.getMissingRuntimePermissions(context)
-        if (missingRuntime.isNotEmpty() && !JarvishPermissionChain.hasRequestedInitialRuntime(context)) {
-            JarvishPermissionChain.markInitialRuntimeRequested(context)
-            initialRuntimePermissionsLauncher.launch(missingRuntime)
-        }
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -661,12 +624,7 @@ private fun JarvishRootScreen(
                     }
                 }
 
-                // Auto-advance the 1-tap special role setup chain (Overlay -> Battery -> Accessibility)
-                (context as? Activity)?.let { activity ->
-                    if (JarvishPermissionChain.isChainActive(activity)) {
-                        JarvishPermissionChain.advanceChainOnResume(activity)
-                    }
-                }
+                // Keep Overlay snackbar hidden once Overlay is granted (no chained Settings jumps on resume)
             } else if (event == Lifecycle.Event.ON_PAUSE) {
                 JarvishServiceBridge.setAppInForeground(false)
                 val pauseState = viewModel.uiState.value
@@ -784,10 +742,7 @@ private fun JarvishRootScreen(
         }
     }
 
-    // Android 13+ notification permission launcher for persistent FGS notification
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { _ -> }
+    // Screen Share works without interrupting the user with an extra POST_NOTIFICATIONS popup mid-flow
 
     // Official MediaProjection Screen Share consent dialog -> Foreground Service + Floating Orb
     val screenShareLauncher = rememberLauncherForActivityResult(
@@ -809,11 +764,6 @@ private fun JarvishRootScreen(
             }
             viewModel.setLiveScreenShare(true)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
             // Start compliant MediaProjection Foreground Service ONLY while screen sharing is active
             JarvishScreenCaptureService.start(context, result.resultCode, resultData)
 
@@ -828,23 +778,8 @@ private fun JarvishRootScreen(
 
             JarvishFloatingOverlayService.stop(context)
             if (!overlayGranted) {
-                if (snackbarHostState.currentSnackbarData == null) {
-                    scope.launch {
-                        val action = snackbarHostState.showSnackbar(
-                            message = overlayPromptMsg,
-                            actionLabel = overlayEnableAction,
-                            duration = SnackbarDuration.Long,
-                        )
-                        if (action == SnackbarResult.ActionPerformed) {
-                            val activity = context as? Activity
-                            if (activity != null) {
-                                JarvishPermissionChain.startSpecialRoleChain(activity)
-                            } else {
-                                crashAndWakeGuard.canLaunchFloatingOrb()
-                            }
-                        }
-                    }
-                }
+                // Keep Screen Share Vision working immediately in-app without forcing a Settings jump.
+                viewModel.showMessage(screenShareOnMsg)
             } else if (overlayStarted) {
                 viewModel.showMessage(screenShareOnMsg)
                 (context as? Activity)?.moveTaskToBack(true)
@@ -1208,6 +1143,10 @@ private fun JarvishRootScreen(
                                         utteranceId = "msg_${message.id}",
                                     )
                                 }
+                            },
+                            onFollowUpClick = { followUpPrompt ->
+                                viewModel.onInputChanged(followUpPrompt)
+                                viewModel.sendTextMessage(defaultTitle = defaultChatTitle)
                             },
                             modifier = Modifier.fillMaxSize(),
                         )

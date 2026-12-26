@@ -107,7 +107,7 @@ fun JarvishAutoPilotFloatingPill(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "${state.speedMultiplier}x",
+                            text = if (state.isAutoSpeed) "AI ${state.speedMultiplier}x" else "${state.speedMultiplier}x",
                             color = accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,

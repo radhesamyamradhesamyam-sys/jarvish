@@ -49,6 +49,8 @@ class JarvishCoreService : Service() {
 
     private var tts: JarvishTextToSpeech? = null
     private var voiceLoopController: JarvishVoiceLoopController? = null
+    private var activeResponseJob: kotlinx.coroutines.Job? = null
+    private val responseTurnGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var startedForeground = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -231,14 +233,21 @@ class JarvishCoreService : Service() {
                 }
 
                 override fun onFinalTranscript(text: String) {
+                    val myTurn = responseTurnGen.incrementAndGet()
+                    activeResponseJob?.cancel()
                     JarvishServiceBridge.setVoiceAmplitude(0.18f)
                     com.example.floating.JarvishInstantOrbService.liveModeState.value = "THINKING"
                     com.example.floating.JarvishInstantOrbService.liveAmplitude.floatValue = 0.22f
-                    serviceScope.launch {
+                    // Keep duplex barge-in armed even while Jarvish is thinking during Screen Share!
+                    voiceLoopController?.notifyTurnThinkingOrSpeaking()
+                    activeResponseJob = serviceScope.launch {
                         val lang = settings.getVoiceLanguage()
                         val sharingActive = JarvishServiceBridge.isScreenSharing.value
                         if (sharingActive) {
                             JarvishScreenCaptureService.captureFrameNow(waitMs = 650L)
+                        }
+                        if (responseTurnGen.get() != myTurn || JarvishServiceBridge.isMicMuted.value) {
+                            return@launch
                         }
                         val result = runCatching {
                             app.hybridBrain.process(
@@ -248,10 +257,16 @@ class JarvishCoreService : Service() {
                                 isVoiceMode = true,
                             )
                         }.getOrNull()
+                        if (responseTurnGen.get() != myTurn || JarvishServiceBridge.isMicMuted.value) {
+                            return@launch
+                        }
                         val replyText = result?.replyText?.trim().orEmpty()
                         val emotion = result?.emotion ?: "CARING"
                         JarvishServiceBridge.setLiveEmotion(emotion)
                         JarvishTaskExecutor.runOnMain {
+                            if (responseTurnGen.get() != myTurn || JarvishServiceBridge.isMicMuted.value) {
+                                return@runOnMain
+                            }
                             if (replyText.isNotEmpty()) {
                                 voiceLoopController?.speakReply(
                                     text = replyText,
@@ -261,7 +276,7 @@ class JarvishCoreService : Service() {
                                 )
                             } else {
                                 voiceLoopController?.speakReply(
-                                    text = "जी सर, कृपया एक बार फिर से बोलिए।",
+                                    text = "जी, कृपया एक बार फिर से बोलिए।",
                                     localeTag = lang,
                                     utteranceId = "core_retry_${System.currentTimeMillis()}",
                                     emotion = "CARING",
@@ -318,6 +333,9 @@ class JarvishCoreService : Service() {
                 }
 
                 override fun onVoiceBargeIn() {
+                    responseTurnGen.incrementAndGet()
+                    activeResponseJob?.cancel()
+                    activeResponseJob = null
                     mainHandler.removeCallbacks(wakeRearmRunnable)
                     JarvishServiceBridge.setVoiceActive(true)
                     JarvishServiceBridge.setVoiceAmplitude(0.56f)

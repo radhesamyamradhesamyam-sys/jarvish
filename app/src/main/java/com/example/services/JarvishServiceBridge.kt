@@ -81,6 +81,7 @@ object JarvishServiceBridge {
         val currentStep: String = "",
         val stepCount: Int = 0,
         val speedMultiplier: Int = 2,
+        val isAutoSpeed: Boolean = true,
         val lastAction: String = "",
         val elapsedSec: Int = 0,
     )
@@ -92,13 +93,27 @@ object JarvishServiceBridge {
         _operatingMode.value = mode
     }
 
+    private val _autoPilotAutoSpeed = MutableStateFlow(true)
+    val autoPilotAutoSpeed: StateFlow<Boolean> = _autoPilotAutoSpeed.asStateFlow()
+
+    fun setAutoPilotAutoSpeed(enabled: Boolean) {
+        _autoPilotAutoSpeed.value = enabled
+        _autoPilotState.value = _autoPilotState.value.copy(isAutoSpeed = enabled)
+    }
+
     private val _autoPilotSpeedMultiplier = MutableStateFlow(2)
     val autoPilotSpeedMultiplier: StateFlow<Int> = _autoPilotSpeedMultiplier.asStateFlow()
 
-    fun setAutoPilotSpeedMultiplier(multiplier: Int) {
+    fun setAutoPilotSpeedMultiplier(multiplier: Int, manualOverride: Boolean = true) {
         val clamped = multiplier.coerceIn(1, 5)
         _autoPilotSpeedMultiplier.value = clamped
-        _autoPilotState.value = _autoPilotState.value.copy(speedMultiplier = clamped)
+        if (manualOverride) {
+            _autoPilotAutoSpeed.value = false
+        }
+        _autoPilotState.value = _autoPilotState.value.copy(
+            speedMultiplier = clamped,
+            isAutoSpeed = _autoPilotAutoSpeed.value,
+        )
         onAutoPilotSpeedChanged?.invoke(clamped)
     }
 
@@ -106,7 +121,10 @@ object JarvishServiceBridge {
     val autoPilotState: StateFlow<AutoPilotState> = _autoPilotState.asStateFlow()
 
     fun updateAutoPilotState(state: AutoPilotState) {
-        _autoPilotState.value = state.copy(speedMultiplier = state.speedMultiplier.coerceIn(1, 5))
+        _autoPilotState.value = state.copy(
+            speedMultiplier = state.speedMultiplier.coerceIn(1, 5),
+            isAutoSpeed = _autoPilotAutoSpeed.value,
+        )
     }
 
     var onMuteToggleRequested: ((Boolean) -> Unit)? = null

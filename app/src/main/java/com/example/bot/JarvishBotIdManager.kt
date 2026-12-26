@@ -502,22 +502,26 @@ class JarvishBotIdManager(
     }
 
     fun schedulePeriodicWorker() {
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.CONNECTED)
-            .build()
-        val request = PeriodicWorkRequestBuilder<JarvishBotSyncWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
-            .addTag(UNIQUE_WORK_NAME)
-            .build()
-        WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
-            UNIQUE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request,
-        )
+        runCatching {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+            val request = PeriodicWorkRequestBuilder<JarvishBotSyncWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .addTag(UNIQUE_WORK_NAME)
+                .build()
+            WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
+                UNIQUE_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                request,
+            )
+        }
     }
 
     private fun cancelPeriodicWorker() {
-        WorkManager.getInstance(appContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        runCatching {
+            WorkManager.getInstance(appContext).cancelUniqueWork(UNIQUE_WORK_NAME)
+        }
     }
 
     private fun startServerHeartbeatLoop() {
@@ -808,8 +812,7 @@ class JarvishBotIdManager(
             ?: return false
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }.getOrDefault(false)
 
     // ───────────── Persistence Helpers ─────────────

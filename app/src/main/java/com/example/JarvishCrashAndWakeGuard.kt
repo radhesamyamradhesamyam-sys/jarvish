@@ -77,8 +77,7 @@ class JarvishCrashAndWakeGuard(context: Context) {
             ?: return@safeRun false
         val network = cm.activeNetwork ?: return@safeRun false
         val caps = cm.getNetworkCapabilities(network) ?: return@safeRun false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     /**

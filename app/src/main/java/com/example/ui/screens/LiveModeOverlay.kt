@@ -355,19 +355,26 @@ fun LiveModeOverlay(
                             }
                         }
                     }
-                    if (screenShareActive) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = palette.accentSoft,
-                            border = BorderStroke(1.dp, palette.glassBorder),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.live_screen_share_on),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = palette.accentCyan,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (screenShareActive) palette.accentSoft else palette.surfaceGlass,
+                        border = BorderStroke(
+                            1.dp,
+                            if (screenShareActive) palette.accentCyan.copy(alpha = 0.65f) else palette.glassBorder,
+                        ),
+                        modifier = Modifier
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleScreenShare()
+                            }
+                            .testTag("live_screen_status_chip"),
+                    ) {
+                        Text(
+                            text = if (screenShareActive) "● AI Sees Screen" else "Share Screen",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = if (screenShareActive) palette.accentCyan else palette.textPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
                     }
                     if (muted) {
                         Surface(

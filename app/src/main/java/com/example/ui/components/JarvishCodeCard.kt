@@ -1,23 +1,32 @@
 package com.example.ui.components
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -58,7 +67,15 @@ sealed interface AssistantMessageSegment {
     data class CodeBlock(val language: String, val code: String) : AssistantMessageSegment
 }
 
+data class GroundingSource(
+    val title: String,
+    val url: String,
+)
+
 private val CODE_FENCE_REGEX = Regex("```([A-Za-z0-9_+#.-]*)\\s*\\n([\\s\\S]*?)```")
+private val OPEN_CODE_FENCE_REGEX = Regex("```([A-Za-z0-9_+#.-]*)\\s*\\n([\\s\\S]+)$")
+private val SOURCE_LINE_REGEX = Regex("^(?:[•\\-*]|\\d+[.)])\\s*(.+?)\\s*[—–-]\\s*(https?://\\S+)\\s*$")
+private val MD_SOURCE_LINE_REGEX = Regex("^(?:[•\\-*]|\\d+[.)])\\s*\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)\\s*$")
 private val STRING_LITERAL_REGEX = Regex("\"[^\"\\\\]*(?:\\\\.[^\"\\\\]*)*\"|'[^'\\\\]*(?:\\\\.[^'\\\\]*)*'")
 private val NUMBER_LITERAL_REGEX = Regex("\\b\\d+(?:\\.\\d+)?[fFL]?\\b")
 private val KEYWORD_REGEX = Regex(
@@ -66,6 +83,42 @@ private val KEYWORD_REGEX = Regex(
         "def|from|async|await|try|catch|finally|public|private|protected|void|int|String|boolean|true|false|null|" +
         "const|let|function|export|DOCTYPE|html|head|body)\\b",
 )
+
+fun extractSourcesBlock(content: String): Pair<String, List<GroundingSource>> {
+    val lines = content.lines()
+    val headerIdx = lines.indexOfLast { line ->
+        val t = line.trim().lowercase(Locale.ROOT)
+        t == "sources:" || t == "स्रोत:"
+    }
+    if (headerIdx == -1) return content to emptyList()
+    val parsedSources = mutableListOf<GroundingSource>()
+    val seenUrls = HashSet<String>()
+    for (i in (headerIdx + 1) until lines.size) {
+        val rawLine = lines[i].trim()
+        if (rawLine.isEmpty()) continue
+        val mdMatch = MD_SOURCE_LINE_REGEX.matchEntire(rawLine)
+        val dashMatch = SOURCE_LINE_REGEX.matchEntire(rawLine)
+        val title: String
+        val url: String
+        when {
+            mdMatch != null -> {
+                title = mdMatch.groupValues[1].trim()
+                url = mdMatch.groupValues[2].trim()
+            }
+            dashMatch != null -> {
+                title = dashMatch.groupValues[1].trim()
+                url = dashMatch.groupValues[2].trim()
+            }
+            else -> continue
+        }
+        if ((url.startsWith("https://") || url.startsWith("http://")) && seenUrls.add(url)) {
+            parsedSources.add(GroundingSource(title = title.ifBlank { url }, url = url))
+        }
+    }
+    if (parsedSources.isEmpty()) return content to emptyList()
+    val body = lines.subList(0, headerIdx).joinToString("\n").trimEnd()
+    return body to parsedSources
+}
 
 fun parseAssistantSegments(content: String): List<AssistantMessageSegment> {
     if (!content.contains("```")) {
@@ -88,9 +141,22 @@ fun parseAssistantSegments(content: String): List<AssistantMessageSegment> {
         cursor = match.range.last + 1
     }
     if (cursor < content.length) {
-        val after = content.substring(cursor).trim()
-        if (after.isNotEmpty()) {
-            segments.add(AssistantMessageSegment.PlainText(after))
+        val remaining = content.substring(cursor)
+        val openMatch = OPEN_CODE_FENCE_REGEX.find(remaining)
+        if (openMatch != null) {
+            val before = remaining.substring(0, openMatch.range.first).trim()
+            if (before.isNotEmpty()) {
+                segments.add(AssistantMessageSegment.PlainText(before))
+            }
+            val code = openMatch.groupValues[2].trimEnd()
+            if (code.isNotBlank()) {
+                segments.add(AssistantMessageSegment.CodeBlock(openMatch.groupValues[1].trim(), code))
+            }
+        } else {
+            val after = remaining.trim()
+            if (after.isNotEmpty()) {
+                segments.add(AssistantMessageSegment.PlainText(after))
+            }
         }
     }
     return if (segments.isEmpty()) listOf(AssistantMessageSegment.PlainText(content)) else segments
@@ -277,3 +343,90 @@ private fun highlightCodeSnippet(code: String, baseColor: androidx.compose.ui.gr
         }
     }
 }
+
+/**
+ * Clickable Google Search grounding source chips displayed beneath assistant replies.
+ * Safely opens only http/https URIs and enforces 48.dp touch targets.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun JarvishSourcesSection(
+    sources: List<GroundingSource>,
+    modifier: Modifier = Modifier,
+) {
+    if (sources.isEmpty()) return
+    val context = LocalContext.current
+    val palette = JarvishHudColors
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .testTag("assistant_sources_section"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.sources_header),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.4.sp,
+            ),
+            color = palette.textMuted,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            sources.forEachIndexed { idx, source ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.accentSoft,
+                    border = BorderStroke(1.dp, palette.glassBorder),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(max = 260.dp)
+                        .clickable {
+                            val parsed = runCatching { Uri.parse(source.url) }.getOrNull()
+                            val scheme = parsed?.scheme?.lowercase(Locale.ROOT)
+                            if (parsed != null && (scheme == "https" || scheme == "http")) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            }
+                        }
+                        .testTag("source_link_chip_$idx"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Public,
+                            contentDescription = null,
+                            tint = palette.accentCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = source.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = stringResource(R.string.cd_open_source_link),
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

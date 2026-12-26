@@ -137,6 +137,132 @@ class JarvishScreenActionPipeline(
         return true to reply
     }
 
+    /**
+     * Real-world 2-step in-app navigator for any open Android app (YouTube, Instagram,
+     * WhatsApp, Chrome, Play Store, Telegram, etc.):
+     * - Settings: tries direct Settings -> else taps Profile/You/Menu/3-dot -> waits -> taps Settings.
+     * - Profile: tries direct Profile/You/Account/Avatar -> else taps Menu/Drawer -> waits -> taps Profile.
+     * - Switch Account: tries Switch Account -> else taps Profile/Avatar -> waits -> taps Switch Account.
+     * - Search: taps Search icon/bar -> waits -> types query text automatically when provided.
+     */
+    suspend fun performSmartInAppNavigation(
+        raw: String,
+        preferHindi: Boolean = true,
+    ): Pair<Boolean, String>? {
+        val service = JarvishAccessibilityService.instance ?: return null
+        val lower = raw.trim().lowercase(java.util.Locale.ROOT)
+        if (lower.isEmpty()) return null
+
+        val wantsSwitchAccount = listOf("switch account", "account switch", "account badlo", "acount badlo").any { it in lower }
+        val wantsSettings = !isExplicitDeviceSettingsCommand(lower) && IN_APP_SETTINGS_REGEX.containsMatchIn(lower)
+        val wantsProfile = listOf("profile", "profail", "porfile", "prophile", "profayl", "you tab", "my account", "mera account", "apna profile", "channel", "प्रोफाइल", "प्रोफ़ाइल").any { it in lower }
+        val wantsSearch = listOf("search", "serch", "sarch", "khojo", "सर्च").any { it in lower }
+
+        if (wantsSwitchAccount) {
+            service.clickNodeAndGetLabel("switch account")?.let {
+                return true to (if (preferHindi) "Ji, '$it' par tap kar diya." else "Tapped '$it'.")
+            }
+            val step1 = service.clickNodeAndGetLabel("profile") ?: service.clickNodeAndGetLabel("menu")
+            if (step1 != null) {
+                kotlinx.coroutines.delay(550L)
+                service.clickNodeAndGetLabel("switch account")?.let {
+                    return true to (if (preferHindi) "Ji, pehle '$step1' khola aur phir '$it' par tap kar diya." else "Opened '$step1' and tapped '$it'.")
+                }
+                return true to (if (preferHindi) "Ji, '$step1' khol diya hai — ab account option select kar sakte hain." else "Opened '$step1' — ready to switch account.")
+            }
+            return null
+        }
+
+        if (wantsSettings) {
+            service.clickNodeAndGetLabel("settings")?.let {
+                return true to (if (preferHindi) "Ji, app ke andar '$it' khol diya." else "Opened '$it' inside the app.")
+            }
+            // Step 1: Open Profile/You OR 3-dot Menu / Navigation Drawer where most apps hide Settings
+            val intermediate = service.clickNodeAndGetLabel("more options")
+                ?: service.clickNodeAndGetLabel("menu")
+                ?: service.clickNodeAndGetLabel("profile")
+                ?: service.clickNodeAndGetLabel("you")
+            if (intermediate != null) {
+                kotlinx.coroutines.delay(580L)
+                service.clickNodeAndGetLabel("settings")?.let {
+                    return true to (if (preferHindi) "Ji, pehle '$intermediate' khola aur phir '$it' open kar diya." else "Opened '$intermediate' and then '$it'.")
+                }
+                return true to (if (preferHindi) "Ji, '$intermediate' khol diya hai — Settings gear yahan par check kar raha hoon." else "Opened '$intermediate' to reach Settings.")
+            }
+            return null
+        }
+
+        if (wantsProfile) {
+            service.clickNodeAndGetLabel("profile")?.let {
+                return true to (if (preferHindi) "Ji, '$it' (profile) khol diya." else "Opened '$it'.")
+            }
+            val menu = service.clickNodeAndGetLabel("menu") ?: service.clickNodeAndGetLabel("drawer")
+            if (menu != null) {
+                kotlinx.coroutines.delay(520L)
+                service.clickNodeAndGetLabel("profile")?.let {
+                    return true to (if (preferHindi) "Ji, menu se '$it' khol diya." else "Opened '$it' from menu.")
+                }
+            }
+            return null
+        }
+
+        if (wantsSearch) {
+            val queryAfterVerb = Regex("(?:search|serch|sarch|khojo|सर्च)(?:\\s+(?:karo|kholo|for|kar|in))?\\s+(.+)", RegexOption.IGNORE_CASE)
+                .find(raw.trim())?.groupValues?.getOrNull(1)
+                ?.replace(Regex("\\s+(?:karo|kholo|search|serch)$", RegexOption.IGNORE_CASE), "")
+                ?.trim()
+                .orEmpty()
+                .takeIf { it.length >= 2 && it.lowercase(java.util.Locale.ROOT) !in setOf("bar", "box", "icon", "kholo", "open", "opan", "karo") }
+
+            val tappedSearch = service.clickNodeAndGetLabel("search")
+            if (tappedSearch != null) {
+                if (!queryAfterVerb.isNullOrBlank()) {
+                    kotlinx.coroutines.delay(420L)
+                    val typed = service.typeTextInFocusedOrMatchingField(queryAfterVerb)
+                    if (typed) {
+                        return true to (if (preferHindi) "Ji, search khol kar '$queryAfterVerb' type kar diya." else "Opened search and typed '$queryAfterVerb'.")
+                    }
+                }
+                return true to (if (preferHindi) "Ji, '$tappedSearch' khol diya." else "Opened '$tappedSearch'.")
+            }
+            return null
+        }
+
+        return null
+    }
+
+    /**
+     * Parses compound commands like "YouTube khol kar profile kholo" or "WhatsApp ki setting open karo".
+     * Returns Pair(appName, inAppActionText) or null when not a compound open+action command.
+     */
+    fun parseCompoundOpenAndAction(raw: String): Pair<String, String>? {
+        val trimmed = raw.trim()
+        val lower = trimmed.lowercase(java.util.Locale.ROOT)
+        val hasAppTarget = listOf(
+            "youtube", "whatsapp", "instagram", "insta", "facebook", "fb", "chrome", "telegram",
+            "play store", "playstore", "gmail", "maps", "spotify", "snapchat", "twitter", "x",
+            "flipkart", "amazon", "paytm", "phonepe", "gpay", "camera", "gallery", "capcut",
+            "vn", "kinemaster", "flipaclip", "canva", "notes", "keep",
+        ).any { Regex("\\b${Regex.escape(it)}\\b").containsMatchIn(lower) }
+        if (!hasAppTarget) return null
+
+        val match = Regex(
+            "^(.+?)\\s+(?:khol\\s+kar|khol\\s+karke|kholke|open\\s+kar\\s+ke|open\\s+karke|open\\s+and|ki|ka|ke|mein|me|main|inside)\\s+(.+)$",
+            RegexOption.IGNORE_CASE,
+        ).find(trimmed) ?: return null
+
+        val rawAppPart = match.groupValues[1]
+            .replace(Regex("\\b(open|opan|kholo|khol|app)\\b", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val actionPart = match.groupValues[2].trim()
+        if (rawAppPart.length < 2 || actionPart.length < 3) return null
+
+        val isInAppAction = isInAppSettingsCommand(actionPart.lowercase(java.util.Locale.ROOT)) ||
+            isVisionGestureCommand(actionPart.lowercase(java.util.Locale.ROOT)) ||
+            isDirectVisibleItemCommand(actionPart.lowercase(java.util.Locale.ROOT))
+        return if (isInAppAction) rawAppPart to actionPart else null
+    }
+
     fun extractClickTargetLabel(raw: String): String {
         var cleaned = raw.trim().trimEnd('?', '.', '!', '।')
         val lower = cleaned.lowercase(java.util.Locale.ROOT)
@@ -237,9 +363,7 @@ class JarvishScreenActionPipeline(
             return false to (plan.spokenReply.ifBlank { "Boss, screen par woh button ya area clear nahi dikh raha hai." })
         }
 
-        val dm = appContext.resources.displayMetrics
-        val w = dm.widthPixels.toFloat().coerceAtLeast(1f)
-        val h = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val (w, h) = service.currentRealScreenBounds()
         val px = plan.x.coerceIn(0.02f, 0.98f) * w
         val py = plan.y.coerceIn(0.02f, 0.98f) * h
         val px2 = plan.x2.coerceIn(0.02f, 0.98f) * w
@@ -264,6 +388,22 @@ class JarvishScreenActionPipeline(
                 "MULTI_HOLD" -> {
                     val pts = if (multiPts.size >= 2) multiPts else listOf(px to py, (w * 0.65f) to py)
                     service.performMultiFingerHold(pts, plan.durationMs.coerceAtLeast(500L))
+                }
+                "COMBO_SWIPE_TAP" -> {
+                    val actionPts = if (multiPts.isNotEmpty()) multiPts else listOf((w * 0.84f) to (h * 0.68f))
+                    service.performComboSwipeAndTap(
+                        swipeStart = px to py,
+                        swipeEnd = px2 to py2,
+                        tapPoints = actionPts,
+                        durationMs = plan.durationMs.coerceAtLeast(180L),
+                    )
+                }
+                "DRAW_PATH" -> {
+                    if (multiPts.size >= 2) {
+                        service.performDrawPath(multiPts, plan.durationMs.coerceAtLeast(360L))
+                    } else {
+                        false
+                    }
                 }
                 "SCROLL_DOWN" -> service.scrollScreen(true)
                 "SCROLL_UP" -> service.scrollScreen(false)
@@ -328,14 +468,14 @@ class JarvishScreenActionPipeline(
         JarvishAccessibilityService.instance?.openRecents()
     } ?: false
 
-    fun runMultiTouch(durationMs: Long = 60L): MultiTouchRunResult = safeCall("runMultiTouch") {
+    fun runMultiTouch(durationMs: Long = 60L, requestedFingerCount: Int? = null): MultiTouchRunResult = safeCall("runMultiTouch") {
         JarvishServiceBridge.publishDeviceAction(
             id = "device_multitouch",
             title = "Multi-Touch Combo",
             stage = "Executing Saved Touches",
             progressPercent = 65,
         )
-        val res = multiTouchMapper.executeSavedMultiTouch(durationMs)
+        val res = multiTouchMapper.executeSavedMultiTouch(durationMs, requestedFingerCount)
         JarvishServiceBridge.publishDeviceAction(
             id = "device_multitouch",
             title = "Multi-Touch Combo",
@@ -468,7 +608,7 @@ class JarvishScreenActionPipeline(
             RegexOption.IGNORE_CASE,
         )
         private val DIRECT_ITEM_REGEX = Regex(
-            "^(?:search|search\\s+bar|search\\s+box|profile|my\\s+profile|account|channel|project|projects|new\\s+project|video|videos|link|links|settings?|notifications?|menu|home|shorts|reels|library|history|create|upload|like|share|comment|comments|subscribe|follow|skip\\s+ad|edit\\s+profile|सर्च|प्रोफाइल|प्रोफ़ाइल|प्रोजेक्ट|वीडियो|लिंक|सेटिंग्स?|नोटिफिकेशन|मेनू|होम|शॉर्ट्स|रील्स|लाइक|शेयर|कमेंट|सब्सक्राइब)(?:\\s+(?:kholo|open|par|pe|click|tap|dabao|chalao|खोलो|पर|क्लिक|टैप|दबाओ))?$",
+            "^(?:search|serch|sarch|search\\s+bar|search\\s+box|profile|profail|porfile|prophile|profayl|my\\s+profile|account|acount|channel|project|projects|new\\s+project|video|videos|link|links|set+ings?|setin|sating|notifications?|noti|menu|drawer|home|shorts|reels|library|history|create|upload|like|share|comment|comments|subscribe|follow|skip\\s+ad|edit\\s+profile|switch\\s+account|सर्च|प्रोफाइल|प्रोफ़ाइल|प्रोजेक्ट|वीडियो|लिंक|सेटिंग्स?|नोटिफिकेशन|मेनू|होम|शॉर्ट्स|रील्स|लाइक|शेयर|कमेंट|सब्सक्राइब)(?:\\s+(?:kholo|kholna|khona|khol|open|opan|opn|par|pe|click|tap|dabao|chalao|karo|खोलो|खोलना|पर|क्लिक|टैप|दबाओ))?$",
             RegexOption.IGNORE_CASE,
         )
         private val QUESTION_OR_CREATE_REGEX = Regex(
@@ -482,24 +622,27 @@ class JarvishScreenActionPipeline(
             "प्रोजेक्ट", "वीडियो", "लिंक", "टेक्स्ट", "पहला वीडियो", "दूसरा वीडियो",
         )
         private val IN_APP_TARGET_KEYWORDS = listOf(
-            "profile kholo", "open profile", "my profile", "you tab", "account kholo",
-            "open account", "channel kholo", "open channel", "setting kholo", "settings kholo",
-            "open setting", "open settings", "search kholo", "open search", "search bar",
+            "profile kholo", "profile khona", "profile kholna", "profile open", "profile opan",
+            "profail kholo", "profail open", "profail opan", "porfile kholo", "open profile", "my profile",
+            "you tab", "account kholo", "account khona", "acount kholo", "open account", "channel kholo", "open channel",
+            "setting kholo", "settings kholo", "seting kholo", "seting opan", "setting opan", "seting open",
+            "setings opan", "setings kholo", "open setting", "open settings",
+            "search kholo", "serch kholo", "search opan", "open search", "search bar", "search karo", "serch karo",
             "project kholo", "open project", "new project", "create project", "my project",
             "video kholo", "open video", "video chalao", "play video",
             "link kholo", "open link", "click link", "tap link", "text par click", "text pe click",
-            "notification kholo", "notifications kholo", "open notification", "open notifications",
-            "bell icon", "gear icon", "three dot", "3 dot", "menu kholo", "open menu", "more options",
+            "notification kholo", "notifications kholo", "noti kholo", "open notification", "open notifications",
+            "bell icon", "gear icon", "three dot", "3 dot", "menu kholo", "menu opan", "open menu", "more options",
             "order now", "buy now", "skip ad", "shorts kholo", "reels kholo",
             "subscriptions kholo", "comment kholo", "comments kholo", "like karo",
             "subscribe karo", "share karo", "download karo", "play karo", "pause karo",
         )
         private val EXPLICIT_DEVICE_SETTINGS_REGEX = Regex(
-            "(phone|mobile|device|android|system|wifi|wi-fi|bluetooth|display|sound|battery)\\s+settings?|फोन\\s+सेटिंग|मोबाइल\\s+सेटिंग|डिवाइस\\s+सेटिंग|वाई-?फाई\\s+सेटिंग|ब्लूटूथ\\s+सेटिंग",
+            "(phone|mobile|device|android|system|wifi|wi-fi|bluetooth|display|sound|battery)\\s+set+ings?|फोन\\s+सेटिंग|मोबाइल\\s+सेटिंग|डिवाइस\\s+सेटिंग|वाई-?फाई\\s+सेटिंग|ब्लूटूथ\\s+सेटिंग",
             RegexOption.IGNORE_CASE,
         )
         private val IN_APP_SETTINGS_REGEX = Regex(
-            "(^|\\s)(settings?|सेटिंग्स?)(\\s|$)",
+            "(^|\\s)(set+ings?|setin|sating|सेटिंग्स?)(\\s|$)",
             RegexOption.IGNORE_CASE,
         )
         private val VISUAL_ONLY_HINTS = listOf(
@@ -513,11 +656,11 @@ class JarvishScreenActionPipeline(
             "game control", "gear icon", "three dot", "3 dot", "bell icon",
         )
         private val LEADING_ACTION_VERB_REGEX = Regex(
-            "^(?:please\\s+|jarvis\\s+|jarvish\\s+)?(?:tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|open\\s+|tap\\s+|click\\s+|press\\s+|select\\s+|choose\\s+|hit\\s+|kholo\\s+|dabao\\s+|क्लिक\\s+|टैप\\s+)",
+            "^(?:please\\s+|jarvis\\s+|jarvish\\s+)?(?:tap\\s+on|click\\s+on|press\\s+on|touch\\s+on|open\\s+|opan\\s+|opn\\s+|tap\\s+|click\\s+|press\\s+|select\\s+|choose\\s+|hit\\s+|kholo\\s+|kholna\\s+|khona\\s+|khol\\s+|dabao\\s+|क्लिक\\s+|टैप\\s+)",
             RegexOption.IGNORE_CASE,
         )
         private val TRAILING_ACTION_VERB_REGEX = Regex(
-            "\\s+(?:par\\s+click\\s+karo|pe\\s+click\\s+karo|par\\s+tap\\s+karo|pe\\s+tap\\s+karo|par\\s+dabao|pe\\s+dabao|par\\s+daba\\s+do|pe\\s+daba\\s+do|click\\s+karo|tap\\s+karo|daba\\s+do|daba\\s+de|dabao|chhuo|khol\\s+do|khol\\s+de|kholiye|kholo|karo|chalao|open\\s+karo|पर\\s+क्लिक\\s+करो|पर\\s+टैप\\s+करो|पर\\s+दबाओ|पर\\s+दबा\\s+दो|क्लिक\\s+करो|टैप\\s+करो|दबा\\s+दो|दबाओ|खोल\\s+दो|खोलिए|खोलो|चलाओ|करो)$",
+            "\\s+(?:par\\s+click\\s+karo|pe\\s+click\\s+karo|par\\s+tap\\s+karo|pe\\s+tap\\s+karo|par\\s+dabao|pe\\s+dabao|par\\s+daba\\s+do|pe\\s+daba\\s+do|click\\s+karo|tap\\s+karo|daba\\s+do|daba\\s+de|dabao|chhuo|khol\\s+do|khol\\s+de|kholiye|kholo|kholna|khona|khol|karo|chalao|open\\s+karo|opan\\s+karo|open|opan|opn|पर\\s+क्लिक\\s+करो|पर\\s+टैप\\s+करो|पर\\s+दबाओ|पर\\s+दबा\\s+दो|क्लिक\\s+करो|टैप\\s+करो|दबा\\s+दो|दबाओ|खोल\\s+दो|खोलिए|खोलना|खोलो|चलाओ|करो)$",
             RegexOption.IGNORE_CASE,
         )
         private val ACCOUNT_NAV_REGEX = Regex(

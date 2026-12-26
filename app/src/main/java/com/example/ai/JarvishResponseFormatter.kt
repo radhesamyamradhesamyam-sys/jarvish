@@ -43,6 +43,7 @@ object JarvishResponseFormatter {
     const val MAX_VOICE_WORDS = 25
 
     private val FENCED_CODE_REGEX = Regex("```[\\s\\S]*?```")
+    private val OPEN_FENCED_CODE_REGEX = Regex("```[A-Za-z0-9_+#.-]*\\s*\\n[\\s\\S]+$")
     private val INLINE_CODE_REGEX = Regex("`([^`]+)`")
     private val MARKDOWN_LINK_REGEX = Regex("\\[([^\\]]+)\\]\\((?:https?://|www\\.)[^)]+\\)", RegexOption.IGNORE_CASE)
     private val RAW_URL_REGEX = Regex("(?:https?://|www\\.)\\S+", RegexOption.IGNORE_CASE)
@@ -196,7 +197,51 @@ object JarvishResponseFormatter {
 
     fun cleanTextKeepingLines(raw: String): String {
         if (raw.isBlank()) return ""
-        var text = raw.replace("\r\n", "\n").replace('\r', '\n')
+        val normalized = raw.replace("\r\n", "\n").replace('\r', '\n')
+        if (!normalized.contains("```")) {
+            return cleanProseKeepingLines(normalized)
+        }
+        val out = StringBuilder()
+        var cursor = 0
+        for (match in FENCED_CODE_REGEX.findAll(normalized)) {
+            if (match.range.first > cursor) {
+                val prose = cleanProseKeepingLines(normalized.substring(cursor, match.range.first))
+                if (prose.isNotEmpty()) {
+                    if (out.isNotEmpty()) out.append("\n\n")
+                    out.append(prose)
+                }
+            }
+            if (out.isNotEmpty()) out.append("\n\n")
+            out.append(match.value.trim())
+            cursor = match.range.last + 1
+        }
+        if (cursor < normalized.length) {
+            val remaining = normalized.substring(cursor)
+            val openMatch = OPEN_FENCED_CODE_REGEX.find(remaining)
+            if (openMatch != null) {
+                if (openMatch.range.first > 0) {
+                    val prose = cleanProseKeepingLines(remaining.substring(0, openMatch.range.first))
+                    if (prose.isNotEmpty()) {
+                        if (out.isNotEmpty()) out.append("\n\n")
+                        out.append(prose)
+                    }
+                }
+                if (out.isNotEmpty()) out.append("\n\n")
+                out.append(openMatch.value.trimEnd())
+            } else {
+                val tail = cleanProseKeepingLines(remaining)
+                if (tail.isNotEmpty()) {
+                    if (out.isNotEmpty()) out.append("\n\n")
+                    out.append(tail)
+                }
+            }
+        }
+        return out.toString().trim()
+    }
+
+    private fun cleanProseKeepingLines(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw
         text = MARKDOWN_LINK_REGEX.replace(text, "$1")
         text = HTML_TAG_REGEX.replace(text, " ")
         text = CITATION_BRACKET_REGEX.replace(text, "")

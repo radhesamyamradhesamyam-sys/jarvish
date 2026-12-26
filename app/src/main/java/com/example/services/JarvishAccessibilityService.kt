@@ -9,12 +9,16 @@ import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.UshaSystemPermissions
@@ -68,20 +72,98 @@ class JarvishAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(restorePassThroughRunnable)
+        pendingDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingDispatchRunnable = null
         if (instance === this) instance = null
         super.onDestroy()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingDispatchRunnable: Runnable? = null
     private val restorePassThroughRunnable = Runnable {
         JarvishServiceBridge.setOverlayPassThrough(false)
+    }
+
+    /**
+     * Returns the real usable display dimensions (px), accounting for rotation,
+     * gesture bars, display cutouts, and split-screen bounds.
+     */
+    fun currentRealScreenBounds(): Pair<Float, Float> {
+        val wm = getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val b = wm.currentWindowMetrics.bounds
+            if (b.width() > 0 && b.height() > 0) {
+                return b.width().toFloat() to b.height().toFloat()
+            }
+        }
+        val real = DisplayMetrics()
+        val display = getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION")
+        if (display != null) {
+            display.getRealMetrics(real)
+            if (real.widthPixels > 0 && real.heightPixels > 0) {
+                return real.widthPixels.toFloat() to real.heightPixels.toFloat()
+            }
+        }
+        val dm = resources.displayMetrics
+        return dm.widthPixels.coerceAtLeast(1).toFloat() to dm.heightPixels.coerceAtLeast(1).toFloat()
+    }
+
+    private fun clampPoint(x: Float, y: Float, maxW: Float, maxH: Float): Pair<Float, Float> {
+        val safeX = if (x.isFinite()) x else maxW * 0.5f
+        val safeY = if (y.isFinite()) y else maxH * 0.5f
+        return safeX.coerceIn(1f, (maxW - 2f).coerceAtLeast(1f)) to
+            safeY.coerceIn(1f, (maxH - 2f).coerceAtLeast(1f))
+    }
+
+    /**
+     * Offsets identical or nearly-overlapping fingers by a few pixels so vendor ROM
+     * touch controllers (MIUI/HyperOS, ColorOS, OneUI) never merge or drop concurrent strokes.
+     */
+    private fun deconflictPoints(
+        points: List<Pair<Float, Float>>,
+        maxW: Float,
+        maxH: Float,
+    ): List<Pair<Float, Float>> {
+        val out = ArrayList<Pair<Float, Float>>(points.size)
+        for ((rawX, rawY) in points) {
+            var (cx, cy) = clampPoint(rawX, rawY, maxW, maxH)
+            var attempts = 0
+            while (attempts < 4 && out.any { (ox, oy) ->
+                    val dx = cx - ox
+                    val dy = cy - oy
+                    (dx * dx + dy * dy) < 25f
+                }
+            ) {
+                val shiftX = if (cx + 8f < maxW - 2f) 8f else -8f
+                val shiftY = if (cy + 8f < maxH - 2f) 6f else -6f
+                cx = (cx + shiftX).coerceIn(1f, (maxW - 2f).coerceAtLeast(1f))
+                cy = (cy + shiftY).coerceIn(1f, (maxH - 2f).coerceAtLeast(1f))
+                attempts++
+            }
+            out.add(cx to cy)
+        }
+        return out
     }
 
     /**
      * Returns the package name of the currently active external app window (e.g., com.google.android.youtube).
      */
     fun getCurrentForegroundPackage(): String? = runCatching {
-        rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        val activePkg = rootInActiveWindow?.packageName?.toString()?.takeIf { it.isNotBlank() }
+        if (activePkg != null && activePkg != packageName && activePkg != "com.android.systemui") {
+            return@runCatching activePkg
+        }
+        // When Jarvish's floating orb or SystemUI briefly holds focus, inspect interactive app windows.
+        val appWinPkg = windows?.firstOrNull { win ->
+            win.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                win.root?.packageName?.toString()?.let { p ->
+                    p.isNotBlank() && p != packageName && p != "com.android.systemui"
+                } == true
+        }?.root?.packageName?.toString()
+        appWinPkg ?: activePkg
     }.getOrNull()
 
     /**
@@ -592,7 +674,7 @@ class JarvishAccessibilityService : AccessibilityService() {
      * Scrolls the active screen forward (down) or backward (up).
      */
     fun scrollScreen(forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = collectAllRoots().firstOrNull() ?: rootInActiveWindow ?: return false
         val scrollable = findScrollableNode(root)
         val action = if (forward) {
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
@@ -658,10 +740,14 @@ class JarvishAccessibilityService : AccessibilityService() {
      * Dispatches a single tap gesture at screen coordinates (x, y).
      */
     fun performTap(x: Float, y: Float, durationMs: Long = 90L): Boolean {
+        val (w, h) = currentRealScreenBounds()
+        val (cx, cy) = clampPoint(x, y, w, h)
+        val endX = (cx + 1.5f).coerceAtMost((w - 1f).coerceAtLeast(1f))
+        val endY = (cy + 1.5f).coerceAtMost((h - 1f).coerceAtLeast(1f))
         val path = Path().apply {
-            moveTo(x, y)
+            moveTo(cx, cy)
             // Micro-line avoids zero-length Path drops on Samsung/Xiaomi/Realme/Pixel dispatchers
-            lineTo(x + 0.5f, y + 0.5f)
+            lineTo(endX, endY)
         }
         return performMultiTouchGesture(listOf(path to durationMs.coerceAtLeast(35L)))
     }
@@ -699,14 +785,19 @@ class JarvishAccessibilityService : AccessibilityService() {
         points: List<Pair<Float, Float>>,
         durationMs: Long = 90L,
     ): Boolean {
-        val clampedPoints = points.take(MAX_SIMULTANEOUS_FINGERS)
+        val (w, h) = currentRealScreenBounds()
+        val maxFingers = minOf(MAX_SIMULTANEOUS_FINGERS, GestureDescription.getMaxStrokeCount().coerceAtLeast(1))
+        val clampedPoints = deconflictPoints(points.take(maxFingers), w, h)
         if (clampedPoints.isEmpty()) return false
-        val safeDur = durationMs.coerceIn(35L, 10_000L)
-        val strokes = clampedPoints.map { (x, y) ->
+        val maxDur = GestureDescription.getMaxGestureDuration().coerceAtLeast(1_000L)
+        val safeDur = durationMs.coerceIn(35L, minOf(10_000L, maxDur))
+        val strokes = clampedPoints.map { (cx, cy) ->
+            val endX = (cx + 1.5f).coerceAtMost((w - 1f).coerceAtLeast(1f))
+            val endY = (cy + 1.5f).coerceAtMost((h - 1f).coerceAtLeast(1f))
             Path().apply {
-                moveTo(x, y)
+                moveTo(cx, cy)
                 // Tiny sub-pixel move guarantees every finger registers as a distinct touch down+up
-                lineTo(x + 0.5f, y + 0.5f)
+                lineTo(endX, endY)
             } to safeDur
         }
         return performMultiTouchGesture(strokes)
@@ -728,15 +819,22 @@ class JarvishAccessibilityService : AccessibilityService() {
         endPoints: List<Pair<Float, Float>>,
         durationMs: Long = 320L,
     ): Boolean {
-        val count = minOf(startPoints.size, endPoints.size, MAX_SIMULTANEOUS_FINGERS)
+        val (w, h) = currentRealScreenBounds()
+        val maxFingers = minOf(MAX_SIMULTANEOUS_FINGERS, GestureDescription.getMaxStrokeCount().coerceAtLeast(1))
+        val count = minOf(startPoints.size, endPoints.size, maxFingers)
         if (count <= 0) return false
+        val clampedStarts = deconflictPoints(startPoints.take(count), w, h)
+        val clampedEnds = deconflictPoints(endPoints.take(count), w, h)
+        val maxDur = GestureDescription.getMaxGestureDuration().coerceAtLeast(1_000L)
+        val safeDur = durationMs.coerceIn(50L, minOf(5_000L, maxDur))
         val strokes = (0 until count).map { i ->
-            val (sx, sy) = startPoints[i]
-            val (ex, ey) = endPoints[i]
+            val (sx, sy) = clampedStarts[i]
+            val (ex, ey) = clampedEnds[i]
+            val finalEx = if (ex == sx && ey == sy) (sx + 1.5f).coerceAtMost((w - 1f).coerceAtLeast(1f)) else ex
             Path().apply {
                 moveTo(sx, sy)
-                lineTo(ex, ey)
-            } to durationMs.coerceIn(50L, 5_000L)
+                lineTo(finalEx, ey)
+            } to safeDur
         }
         return performMultiTouchGesture(strokes)
     }
@@ -745,8 +843,7 @@ class JarvishAccessibilityService : AccessibilityService() {
      * Simultaneous two-finger pinch gesture using dual StrokeDescription paths.
      */
     fun performPinchGesture(zoomIn: Boolean): Boolean {
-        val w = resources.displayMetrics.widthPixels.toFloat()
-        val h = resources.displayMetrics.heightPixels.toFloat()
+        val (w, h) = currentRealScreenBounds()
         val cx = w / 2f
         val cy = h / 2f
         val near = minOf(w, h) * 0.12f
@@ -775,19 +872,35 @@ class JarvishAccessibilityService : AccessibilityService() {
         tapPoints: List<Pair<Float, Float>>,
         durationMs: Long = 280L,
     ): Boolean {
-        val safeDur = durationMs.coerceIn(50L, 4_000L)
+        val (w, h) = currentRealScreenBounds()
+        val maxFingers = minOf(MAX_SIMULTANEOUS_FINGERS, GestureDescription.getMaxStrokeCount().coerceAtLeast(1))
+        val maxDur = GestureDescription.getMaxGestureDuration().coerceAtLeast(1_000L)
+        val safeDur = durationMs.coerceIn(50L, minOf(4_000L, maxDur))
+        val (sx, sy) = clampPoint(swipeStart.first, swipeStart.second, w, h)
+        val (ex, ey) = clampPoint(swipeEnd.first, swipeEnd.second, w, h)
         val strokes = mutableListOf<Pair<Path, Long>>()
         strokes.add(
             Path().apply {
-                moveTo(swipeStart.first, swipeStart.second)
-                lineTo(swipeEnd.first, swipeEnd.second)
+                moveTo(sx, sy)
+                lineTo(
+                    if (ex == sx && ey == sy) (sx + 2f).coerceAtMost((w - 1f).coerceAtLeast(1f)) else ex,
+                    ey,
+                )
             } to safeDur,
         )
-        tapPoints.take(MAX_SIMULTANEOUS_FINGERS - 1).forEach { (tx, ty) ->
+        val safeTaps = deconflictPoints(
+            tapPoints.take((maxFingers - 1).coerceAtLeast(0)),
+            w,
+            h,
+        )
+        safeTaps.forEach { (tx, ty) ->
             strokes.add(
                 Path().apply {
                     moveTo(tx, ty)
-                    lineTo(tx + 0.5f, ty + 0.5f)
+                    lineTo(
+                        (tx + 1.5f).coerceAtMost((w - 1f).coerceAtLeast(1f)),
+                        (ty + 1.5f).coerceAtMost((h - 1f).coerceAtLeast(1f)),
+                    )
                 } to safeDur.coerceAtMost(240L).coerceAtLeast(45L),
             )
         }
@@ -802,15 +915,17 @@ class JarvishAccessibilityService : AccessibilityService() {
         durationMs: Long = 450L,
     ): Boolean {
         if (points.size < 2) return false
+        val (w, h) = currentRealScreenBounds()
         val path = Path().apply {
-            val first = points.first()
-            moveTo(first.first, first.second)
+            val (fx, fy) = clampPoint(points.first().first, points.first().second, w, h)
+            moveTo(fx, fy)
             for (i in 1 until points.size) {
-                val p = points[i]
-                lineTo(p.first, p.second)
+                val (px, py) = clampPoint(points[i].first, points[i].second, w, h)
+                lineTo(px, py)
             }
         }
-        return performMultiTouchGesture(listOf(path to durationMs.coerceIn(80L, 4_000L)))
+        val maxDur = GestureDescription.getMaxGestureDuration().coerceAtLeast(1_000L)
+        return performMultiTouchGesture(listOf(path to durationMs.coerceIn(80L, minOf(4_000L, maxDur))))
     }
 
     /**
@@ -826,21 +941,26 @@ class JarvishAccessibilityService : AccessibilityService() {
     /**
      * Executes simultaneous multi-touch strokes via GestureDescription.
      * Supports 1..5 concurrent fingers via StrokeDescription paths.
-     * Temporarily sets the floating Cloud Orb pass-through so taps pass cleanly
-     * straight to any button located underneath the orb.
+     * Temporarily sets the floating Cloud Orb and Multi-Touch Mapper pass-through so taps pass
+     * cleanly straight to any button located underneath overlays.
      */
     fun performMultiTouchGesture(strokes: List<Pair<Path, Long>>): Boolean {
         if (strokes.isEmpty()) return false
+        val maxFingers = minOf(MAX_SIMULTANEOUS_FINGERS, GestureDescription.getMaxStrokeCount().coerceAtLeast(1))
+        val maxDurAllowed = GestureDescription.getMaxGestureDuration().coerceAtLeast(1_000L)
         val builder = GestureDescription.Builder()
         var maxDurationMs = 90L
-        strokes.take(MAX_SIMULTANEOUS_FINGERS).forEach { (path, durationMs) ->
-            val safeDur = durationMs.coerceAtLeast(20L)
+        var addedCount = 0
+        for ((path, durationMs) in strokes.take(maxFingers)) {
+            val safeDur = durationMs.coerceIn(20L, maxDurAllowed)
             if (safeDur > maxDurationMs) maxDurationMs = safeDur
-            builder.addStroke(
-                GestureDescription.StrokeDescription(path, 0L, safeDur),
-            )
+            val added = runCatching {
+                builder.addStroke(GestureDescription.StrokeDescription(path, 0L, safeDur))
+            }.isSuccess
+            if (added) addedCount++
         }
-        val gesture = builder.build()
+        if (addedCount == 0) return false
+        val gesture = runCatching { builder.build() }.getOrNull() ?: return false
 
         // Always toggle pass-through and dispatch on the Main Looper for cross-ROM reliability
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -854,26 +974,51 @@ class JarvishAccessibilityService : AccessibilityService() {
 
     private fun dispatchWithPassThrough(gesture: GestureDescription, maxDurationMs: Long): Boolean {
         mainHandler.removeCallbacks(restorePassThroughRunnable)
-        JarvishServiceBridge.setOverlayPassThrough(true)
-        val callback = object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                mainHandler.postDelayed(restorePassThroughRunnable, 60L)
-            }
+        pendingDispatchRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingDispatchRunnable = null
 
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                mainHandler.postDelayed(restorePassThroughRunnable, 40L)
+        val wasAlreadyPassThrough = JarvishServiceBridge.overlayPassThrough.value
+        JarvishServiceBridge.setOverlayPassThrough(true)
+
+        val executeDispatch: () -> Boolean = {
+            val callback = object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    mainHandler.removeCallbacks(restorePassThroughRunnable)
+                    mainHandler.postDelayed(restorePassThroughRunnable, 65L)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    mainHandler.removeCallbacks(restorePassThroughRunnable)
+                    mainHandler.postDelayed(restorePassThroughRunnable, 45L)
+                }
             }
+            val dispatched = runCatching {
+                dispatchGesture(gesture, callback, mainHandler)
+            }.getOrDefault(false)
+            if (!dispatched) {
+                mainHandler.removeCallbacks(restorePassThroughRunnable)
+                JarvishServiceBridge.setOverlayPassThrough(false)
+            } else {
+                // Failsafe restore in case a vendor ROM swallows the gesture callback
+                mainHandler.postDelayed(restorePassThroughRunnable, maxDurationMs + 340L)
+            }
+            dispatched
         }
-        val dispatched = runCatching {
-            dispatchGesture(gesture, callback, mainHandler)
-        }.getOrDefault(false)
-        if (!dispatched) {
-            JarvishServiceBridge.setOverlayPassThrough(false)
-        } else {
-            // Failsafe restore in case a vendor ROM swallows the gesture callback
-            mainHandler.postDelayed(restorePassThroughRunnable, maxDurationMs + 340L)
+
+        // Wait one brief compositor frame if overlays were previously touchable,
+        // so FLAG_NOT_TOUCHABLE is applied before the multi-touch hits the app underneath.
+        if (!wasAlreadyPassThrough &&
+            (JarvishServiceBridge.isOverlayVisible.value || JarvishServiceBridge.isScreenSharing.value)
+        ) {
+            val delayed = Runnable {
+                pendingDispatchRunnable = null
+                executeDispatch()
+            }
+            pendingDispatchRunnable = delayed
+            mainHandler.postDelayed(delayed, 48L)
+            return true
         }
-        return dispatched
+        return executeDispatch()
     }
 
     private fun isSafeWebUrl(url: String): Boolean {
@@ -1022,19 +1167,36 @@ class JarvishAccessibilityService : AccessibilityService() {
         )
 
         private val CLICK_SYNONYM_GROUPS: List<Pair<List<String>, List<String>>> = listOf(
-            listOf("profile", "प्रोफाइल", "प्रोफ़ाइल", "account", "अकाउंट", "channel", "चैनल", "you tab", "my account", "dp") to
-                listOf("you", "profile", "account", "me", "my account", "my profile", "channel", "your channel", "avatar", "switch account", "signed in", "user", "आप", "प्रोफ़ाइल", "खाता"),
-            listOf("setting", "settings", "सेटिंग", "सेटिंग्स", "preferences") to
-                listOf("settings", "setting", "options", "preferences", "app settings", "सेटिंग्स", "सेटिंग", "विकल्प"),
-            listOf("search", "सर्च", "khoj", "khojo", "find", "search bar", "search box") to
-                listOf("search", "search bar", "search box", "search_src_text", "explore", "find", "query", "type here", "खोजें", "सर्च"),
+            listOf(
+                "profile", "profail", "porfile", "prophile", "profayl", "प्रोफाइल", "प्रोफ़ाइल",
+                "account", "acount", "अकाउंट", "channel", "channal", "chenal", "चैनल",
+                "you tab", "my account", "my profile", "dp",
+            ) to listOf(
+                "you", "profile", "account", "me", "my account", "my profile", "channel",
+                "your channel", "avatar", "account avatar", "mobile topbar avatar", "profile tab",
+                "tab profile", "switch account", "signed in", "user", "आप", "प्रोफ़ाइल", "खाता",
+            ),
+            listOf(
+                "setting", "settings", "seting", "setings", "setin", "sating",
+                "सेटिंग", "सेटिंग्स", "preferences", "pref",
+            ) to listOf(
+                "settings", "setting", "settings icon", "settings button", "settings gear",
+                "action settings", "menu settings", "options", "preferences", "app settings",
+                "privacy", "general", "सेटिंग्स", "सेटिंग", "विकल्प",
+            ),
+            listOf(
+                "search", "serch", "sarch", "सर्च", "khoj", "khojo", "find", "search bar", "search box",
+            ) to listOf(
+                "search", "search bar", "search box", "search src text", "search button",
+                "action search", "explore", "find", "query", "type here", "ask", "खोजें", "सर्च",
+            ),
             listOf("project", "projects", "प्रोजेक्ट", "new project", "create project") to
                 listOf("project", "projects", "new project", "create project", "my projects", "new", "create", "add", "प्रोजेक्ट"),
             listOf("video", "videos", "वीडियो", "watch", "clip") to
                 listOf("video", "videos", "watch", "play video", "play", "shorts", "reels", "वीडियो"),
             listOf("link", "links", "लिंक", "url", "website") to
                 listOf("link", "open link", "http", "https", "www", "visit", "open", "लिंक"),
-            listOf("notification", "notifications", "bell", "घंटी", "नोटिफिकेशन", "alerts") to
+            listOf("notification", "notifications", "notificashan", "noti", "bell", "घंटी", "नोटिफिकेशन", "alerts") to
                 listOf("notifications", "notification", "alerts", "activity", "bell", "सूचना", "नोटिफिकेशन"),
             listOf("home", "होम") to listOf("home", "होम"),
             listOf("shorts", "शॉर्ट्स", "reels", "रील्स") to listOf("shorts", "reels", "शॉर्ट्स", "रील्स"),
@@ -1045,8 +1207,12 @@ class JarvishAccessibilityService : AccessibilityService() {
             listOf("comment", "comments", "कमेंट") to listOf("comments", "comment", "add a comment", "टिप्पणी", "कमेंट"),
             listOf("share", "शेयर") to listOf("share", "शेयर"),
             listOf("download", "डाउनलोड") to listOf("download", "save", "डाउनलोड"),
-            listOf("menu", "more", "three dot", "3 dot", "मेनू", "डॉट", "options") to
-                listOf("more options", "more actions", "action menu", "more", "menu", "navigation", "अधिक विकल्प", "मेनू"),
+            listOf("menu", "more", "three dot", "3 dot", "मेनू", "डॉट", "options", "drawer") to
+                listOf(
+                    "more options", "more actions", "action menu", "open navigation drawer",
+                    "navigation drawer", "drawer", "more", "menu", "overflow", "navigation",
+                    "अधिक विकल्प", "मेनू",
+                ),
             listOf("create", "plus", "upload", "प्लस") to listOf("create", "add", "upload", "new", "बनाएं"),
             listOf("close", "dismiss", "cancel", "बंद", "कैंसल") to listOf("close", "dismiss", "cancel", "not now", "बंद करें"),
             listOf("library", "लाइब्रेरी") to listOf("library", "you", "saved", "history"),
@@ -1071,7 +1237,7 @@ class JarvishAccessibilityService : AccessibilityService() {
         )
 
         const val ACCESSIBILITY_PERMISSION_PROMPT =
-            "Sir, screen control ke liye Accessibility permission on kijiye"
+            "Sir, auto-tap ke liye Accessibility optional hai (Settings se kabhi bhi ON kar sakte hain). Chat, voice, search aur Screen Share bina iske kaam karte hain."
         const val ACCESSIBILITY_RECONNECTING_PROMPT =
             "Sir, Accessibility ON hai — bas reconnect ho rahi hai, 1 second baad dubara kahiye."
 
@@ -1121,14 +1287,20 @@ class JarvishAccessibilityService : AccessibilityService() {
         }
 
         @JvmStatic
-        fun promptPermissionIfMissing(context: Context): Boolean {
+        fun promptPermissionIfMissing(
+            context: Context,
+            forceOpenSettings: Boolean = false,
+        ): Boolean {
             if (instance != null) return false
             // Never yank user out to Android Settings if Accessibility is already ON (just rebinding on OEM ROMs)
             if (isEnabledInSettings(context)) {
                 Log.i(TAG, "Accessibility is enabled in Settings and reconnecting — skipping Settings redirect")
                 return false
             }
-            UshaSystemPermissions.openAccessibilitySettings(context)
+            // Gemini-style frictionless behavior: never force-jump to Settings unless explicitly requested.
+            if (forceOpenSettings) {
+                UshaSystemPermissions.openAccessibilitySettings(context)
+            }
             return true
         }
     }
